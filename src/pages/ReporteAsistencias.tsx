@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import {
   collection,
   query,
@@ -308,21 +308,27 @@ const abrevMateria = (nombre: string): string => {
 
 export default function ReporteAsistencias() {
   const { user, userData } = useAuth();
-  const { grados, ambitos, destrezas, periodos, anioActivo, ready } = useData();
+  const {
+    grados,
+    ambitos,
+    destrezas,
+    periodos,
+    anioActivo,
+    periodoActual: periodoVigente,
+    ready,
+  } = useData();
   const [revisionRefresco, setRevisionRefresco] = useState(0);
   const [estudiantes, setEstudiantes] = useState<Estudiante[]>([]);
   const [asistencias, setAsistencias] = useState<AsistenciaData[]>([]);
   const [loadingEstudiantes, setLoadingEstudiantes] = useState(true);
 
   const [tipoReporte, setTipoReporte] = useState<TipoReporte>("semanal");
-  const [semanaActual, setSemanaActual] = useState<Date>(
-    getLunesSemana(new Date()),
-  );
-  const [mesActual, setMesActual] = useState<number>(new Date().getMonth());
-  const [anioActual, setAnioActual] = useState<number>(
-    new Date().getFullYear(),
-  );
-  const [periodoSeleccionado, setPeriodoSeleccionado] = useState<string>("");
+  // Semana / mes elegidos por el usuario. Los valores que se usan en pantalla
+  // (semanaActual, mesActual, anioActual) se recortan al rango del trimestre.
+  const [semanaSel, setSemanaSel] = useState<Date>(getLunesSemana(new Date()));
+  const [mesSel, setMesSel] = useState<number>(new Date().getMonth());
+  const [anioSel, setAnioSel] = useState<number>(new Date().getFullYear());
+  const [periodoSelId, setPeriodoSelId] = useState<string>("");
 
   const [vistaActiva, setVistaActiva] = useState<"tutor" | "docente">("tutor");
   const [gradoTutorSel, setGradoTutorSel] = useState<string>("");
@@ -352,7 +358,6 @@ export default function ReporteAsistencias() {
 
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [showLeyenda, setShowLeyenda] = useState(false);
-  const periodoInicializado = useRef(false);
 
   // Comparte el contexto de acceso/año y reutiliza la escucha de asignaturas
   // que ya administra panelCache (Dashboard/MiHorario).
@@ -407,12 +412,111 @@ export default function ReporteAsistencias() {
     return vistaActiva;
   }, [vistaActiva, esTutor, gradosDocente]);
 
-  useEffect(() => {
-    if (periodos.length > 0 && !periodoInicializado.current) {
-      setPeriodoSeleccionado(periodos[0].id);
-      periodoInicializado.current = true;
-    }
-  }, [periodos]);
+  // ==================== TRIMESTRE DEL REPORTE ====================
+  // Igual que en Reporte de notas: por defecto el trimestre vigente; si hoy no
+  // cae en ninguno, el último que ya empezó. Semanas y meses se limitan a su rango.
+  const periodosOrdenados = useMemo(
+    () =>
+      [...periodos].sort((a, b) =>
+        String(a.fechaInicio).localeCompare(String(b.fechaInicio)),
+      ),
+    [periodos],
+  );
+  const periodoReporte = useMemo(() => {
+    const elegido = periodosOrdenados.find((p) => p.id === periodoSelId);
+    if (elegido) return elegido;
+    if (periodoVigente) return periodoVigente;
+    const hoy = formatFechaISO(new Date());
+    const iniciados = periodosOrdenados.filter(
+      (p) => String(p.fechaInicio).slice(0, 10) <= hoy,
+    );
+    return iniciados[iniciados.length - 1] || periodosOrdenados[0] || null;
+  }, [periodoSelId, periodosOrdenados, periodoVigente]);
+  const periodoSeleccionado = periodoReporte?.id || "";
+  const rangoInicio = periodoReporte
+    ? String(periodoReporte.fechaInicio).slice(0, 10)
+    : "";
+  const rangoFin = periodoReporte
+    ? String(periodoReporte.fechaFin).slice(0, 10)
+    : "";
+
+  // Primera y última semana del trimestre (lunes de cada una).
+  const lunesMin = useMemo(() => {
+    if (!rangoInicio) return null;
+    const l = getLunesSemana(parseFechaLocal(rangoInicio));
+    const viernes = new Date(l);
+    viernes.setDate(l.getDate() + 4);
+    // Si el trimestre empieza en fin de semana, su primera semana es la siguiente.
+    if (formatFechaISO(viernes) < rangoInicio) l.setDate(l.getDate() + 7);
+    return l;
+  }, [rangoInicio]);
+  const lunesMax = useMemo(
+    () => (rangoFin ? getLunesSemana(parseFechaLocal(rangoFin)) : null),
+    [rangoFin],
+  );
+
+  // Semana mostrada = la elegida, recortada al trimestre.
+  const semanaActual = useMemo(() => {
+    if (lunesMin && semanaSel < lunesMin) return lunesMin;
+    if (lunesMax && semanaSel > lunesMax) return lunesMax;
+    return semanaSel;
+  }, [semanaSel, lunesMin, lunesMax]);
+
+  // Mes mostrado = el elegido, recortado a los meses que toca el trimestre.
+  const idxMin = rangoInicio
+    ? Number(rangoInicio.slice(0, 4)) * 12 + Number(rangoInicio.slice(5, 7)) - 1
+    : null;
+  const idxMax = rangoFin
+    ? Number(rangoFin.slice(0, 4)) * 12 + Number(rangoFin.slice(5, 7)) - 1
+    : null;
+  let idxMes = anioSel * 12 + mesSel;
+  if (idxMin !== null && idxMes < idxMin) idxMes = idxMin;
+  if (idxMax !== null && idxMes > idxMax) idxMes = idxMax;
+  const anioActual = Math.floor(idxMes / 12);
+  const mesActual = idxMes % 12;
+
+  const puedeSemanaAnterior = !lunesMin || semanaActual > lunesMin;
+  const puedeSemanaSiguiente = !lunesMax || semanaActual < lunesMax;
+  const puedeMesAnterior = idxMin === null || idxMes > idxMin;
+  const puedeMesSiguiente = idxMax === null || idxMes < idxMax;
+
+  const enRango = useCallback(
+    (iso: string) =>
+      !rangoInicio || (iso >= rangoInicio && (!rangoFin || iso <= rangoFin)),
+    [rangoInicio, rangoFin],
+  );
+
+  const diasSemana = useMemo(
+    () =>
+      generarDiasSemana(semanaActual).filter((d) => enRango(formatFechaISO(d))),
+    [semanaActual, enRango],
+  );
+  const diasMes = useMemo(
+    () =>
+      getDiasDelMes(anioActual, mesActual).filter((d) =>
+        enRango(formatFechaISO(d)),
+      ),
+    [anioActual, mesActual, enRango],
+  );
+  const diasPeriodo = useMemo(
+    () =>
+      rangoInicio && rangoFin ? getDiasDelPeriodo(rangoInicio, rangoFin) : [],
+    [rangoInicio, rangoFin],
+  );
+  // Si la semana quedó recortada (inicio/fin de trimestre), no siempre son 5 días.
+  const primerDiaSemana = diasSemana[0] ?? semanaActual;
+  const ultimoDiaSemana = diasSemana[diasSemana.length - 1] ?? semanaActual;
+
+  // Fechas consultadas según el tipo de reporte (siempre dentro del trimestre).
+  const fechasRango = useMemo(() => {
+    const dias =
+      tipoReporte === "semanal"
+        ? diasSemana
+        : tipoReporte === "mensual"
+          ? diasMes
+          : diasPeriodo;
+    return dias.map(formatFechaISO);
+  }, [tipoReporte, diasSemana, diasMes, diasPeriodo]);
 
   const mostrarToast = useCallback(
     (type: Toast["type"], title: string, message?: string, duration = 4000) => {
@@ -494,19 +598,7 @@ export default function ReporteAsistencias() {
     const gradoEfectivo =
       vistaEfectiva === "tutor" ? gradoTutorEfectivo : gradoDocenteEfectivo;
     let isMounted = true;
-    let fechasAFiltrar: string[] = [];
-    if (tipoReporte === "semanal")
-      fechasAFiltrar = generarDiasSemana(semanaActual).map(formatFechaISO);
-    else if (tipoReporte === "mensual")
-      fechasAFiltrar = getDiasDelMes(anioActual, mesActual).map(formatFechaISO);
-    else if (tipoReporte === "trimestral" && periodoSeleccionado) {
-      const periodo = periodos.find((p) => p.id === periodoSeleccionado);
-      if (periodo)
-        fechasAFiltrar = getDiasDelPeriodo(
-          periodo.fechaInicio,
-          periodo.fechaFin,
-        ).map(formatFechaISO);
-    }
+    const fechasAFiltrar = fechasRango;
 
     const fetchAsistencias = async () => {
       if (!accesoCache || !anioCache || fechasAFiltrar.length === 0) {
@@ -591,11 +683,7 @@ export default function ReporteAsistencias() {
     };
   }, [
     tipoReporte,
-    semanaActual,
-    mesActual,
-    anioActual,
-    periodoSeleccionado,
-    periodos,
+    fechasRango,
     vistaEfectiva,
     gradoTutorEfectivo,
     gradoDocenteEfectivo,
@@ -609,7 +697,7 @@ export default function ReporteAsistencias() {
   const cambiarSemana = (offset: number) => {
     const nueva = new Date(semanaActual);
     nueva.setDate(semanaActual.getDate() + offset * 7);
-    setSemanaActual(nueva);
+    setSemanaSel(nueva);
   };
 
   const cambiarMes = (offset: number) => {
@@ -622,30 +710,22 @@ export default function ReporteAsistencias() {
       nuevoMes = 0;
       nuevoAnio++;
     }
-    setMesActual(nuevoMes);
-    setAnioActual(nuevoAnio);
+    setMesSel(nuevoMes);
+    setAnioSel(nuevoAnio);
   };
 
+  // Si hoy no está dentro del trimestre elegido, el recorte lleva a la
+  // semana/mes más cercano del trimestre.
   const irAHoy = () => {
-    setSemanaActual(getLunesSemana(new Date()));
-    setMesActual(new Date().getMonth());
-    setAnioActual(new Date().getFullYear());
+    setSemanaSel(getLunesSemana(new Date()));
+    setMesSel(new Date().getMonth());
+    setAnioSel(new Date().getFullYear());
   };
+
+  const hoyEnTrimestre = enRango(formatFechaISO(new Date()));
 
   const refrescarVista = () => {
-    let fechasAFiltrar: string[] = [];
-    if (tipoReporte === "semanal")
-      fechasAFiltrar = generarDiasSemana(semanaActual).map(formatFechaISO);
-    else if (tipoReporte === "mensual")
-      fechasAFiltrar = getDiasDelMes(anioActual, mesActual).map(formatFechaISO);
-    else if (tipoReporte === "trimestral" && periodoSeleccionado) {
-      const periodo = periodos.find((p) => p.id === periodoSeleccionado);
-      if (periodo)
-        fechasAFiltrar = getDiasDelPeriodo(
-          periodo.fechaInicio,
-          periodo.fechaFin,
-        ).map(formatFechaISO);
-    }
+    const fechasAFiltrar = fechasRango;
     if (fechasAFiltrar.length === 0 || !accesoCache || !anioCache) return;
     const gradoEfectivo =
       vistaEfectiva === "tutor" ? gradoTutorEfectivo : gradoDocenteEfectivo;
@@ -681,22 +761,6 @@ export default function ReporteAsistencias() {
     },
     [],
   );
-
-  const diasSemana = useMemo(
-    () => generarDiasSemana(semanaActual),
-    [semanaActual],
-  );
-  const diasMes = useMemo(
-    () => getDiasDelMes(anioActual, mesActual),
-    [anioActual, mesActual],
-  );
-  const diasPeriodo = useMemo(() => {
-    if (!periodoSeleccionado) return [];
-    const periodo = periodos.find((p) => p.id === periodoSeleccionado);
-    return periodo
-      ? getDiasDelPeriodo(periodo.fechaInicio, periodo.fechaFin)
-      : [];
-  }, [periodoSeleccionado, periodos]);
 
   const hoyISO = formatFechaISO(new Date());
   const diasAMostrar =
@@ -892,7 +956,7 @@ export default function ReporteAsistencias() {
   // ✅ Etiqueta del rango seleccionado (semana / mes / trimestre)
   const rangoLabelActual = useMemo(() => {
     if (tipoReporte === "semanal")
-      return `Semana del ${formatFechaLarga(diasSemana[0])} al ${formatFechaLarga(diasSemana[4])}`;
+      return `Semana del ${formatFechaLarga(primerDiaSemana)} al ${formatFechaLarga(ultimoDiaSemana)}`;
     if (tipoReporte === "mensual")
       return `${NOMBRES_MESES[mesActual]} de ${anioActual}`;
     const periodo = periodos.find((p) => p.id === periodoSeleccionado);
@@ -901,7 +965,8 @@ export default function ReporteAsistencias() {
       : "";
   }, [
     tipoReporte,
-    diasSemana,
+    primerDiaSemana,
+    ultimoDiaSemana,
     mesActual,
     anioActual,
     periodos,
@@ -1309,7 +1374,7 @@ export default function ReporteAsistencias() {
 
       let tipoReporteLabel = "";
       if (tipoReporte === "semanal") {
-        tipoReporteLabel = `Vista Semanal: Del ${formatFechaLarga(diasSemana[0])} al ${formatFechaLarga(diasSemana[4])}`;
+        tipoReporteLabel = `Vista Semanal: Del ${formatFechaLarga(primerDiaSemana)} al ${formatFechaLarga(ultimoDiaSemana)}`;
       } else if (tipoReporte === "mensual") {
         tipoReporteLabel = `Vista Mensual: ${NOMBRES_MESES[mesActual]} de ${anioActual}`;
       } else {
@@ -1721,7 +1786,7 @@ export default function ReporteAsistencias() {
     let rangoLabel: string;
     if (tipoReporte === "semanal") {
       titulo = "REPORTE DE ASISTENCIA SEMANAL";
-      rangoLabel = `Semana del ${formatFechaLarga(diasSemana[0])} al ${formatFechaLarga(diasSemana[4])}`;
+      rangoLabel = `Semana del ${formatFechaLarga(primerDiaSemana)} al ${formatFechaLarga(ultimoDiaSemana)}`;
     } else if (tipoReporte === "mensual") {
       titulo = "REPORTE DE ASISTENCIA MENSUAL";
       rangoLabel = `${NOMBRES_MESES[mesActual]} de ${anioActual}`;
@@ -2083,6 +2148,39 @@ export default function ReporteAsistencias() {
         <h1 className="text-base font-semibold tracking-tight text-[#244563]">
           Reporte de asistencia
         </h1>
+        {periodosOrdenados.length > 1 ? (
+          <div
+            className="inline-flex items-center gap-0.5 rounded-md border border-[#D8DEE6] bg-[#ECEFF3] p-0.5"
+            role="group"
+            aria-label="Trimestre del reporte"
+          >
+            {periodosOrdenados.map((p) => {
+              const sel = periodoReporte?.id === p.id;
+              const esVigente = periodoVigente?.id === p.id;
+              return (
+                <button
+                  key={p.id}
+                  onClick={() => setPeriodoSelId(p.id)}
+                  className={`focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40 h-7 px-2.5 rounded text-[11px] font-semibold transition-colors ${sel ? "bg-[#244563] text-[#FFFFFF] shadow-sm ring-1 ring-[#C96522]/70" : "text-[#4B5563] hover:bg-[#D8DEE6]"}`}
+                  title={esVigente ? `${p.nombre} (vigente hoy)` : p.nombre}
+                >
+                  {p.nombre}
+                  {esVigente && (
+                    <span className="ml-1 text-[9px] font-bold text-[#C96522]">
+                      ●
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          periodoReporte && (
+            <span className="text-[11px] font-medium text-[#9A4518]">
+              {periodoReporte.nombre}
+            </span>
+          )
+        )}
         <span className="truncate text-[11px] font-medium text-[#9A4518]">
           {rangoLabelActual}
         </span>
@@ -2097,43 +2195,58 @@ export default function ReporteAsistencias() {
           >
             <option value="semanal">📅 Semanal</option>
             <option value="mensual">🗓️ Mensual</option>
-            <option value="trimestral">📆 Trimestral/Quimestral</option>
+            <option value="trimestral">📆 Trimestre completo</option>
           </select>
 
           {tipoReporte === "semanal" && (
             <div className="flex shrink-0 items-center gap-1">
               <button
                 onClick={() => cambiarSemana(-1)}
-                className="inline-flex h-8 w-7 items-center justify-center rounded-md text-[#6B7280] transition-colors hover:bg-[#ECEFF3] hover:text-[#4B5563]"
-                title="Semana anterior"
+                disabled={!puedeSemanaAnterior}
+                className="inline-flex h-8 w-7 items-center justify-center rounded-md text-[#6B7280] transition-colors hover:bg-[#ECEFF3] hover:text-[#4B5563] disabled:cursor-not-allowed disabled:opacity-30"
+                title={
+                  puedeSemanaAnterior
+                    ? "Semana anterior"
+                    : "Primera semana del trimestre"
+                }
               >
                 <FaChevronLeft className="text-[10px]" />
               </button>
               <div className="inline-flex h-8 min-w-35 items-center justify-center truncate rounded-md border border-[#D8DEE6] bg-[#FFFFFF] px-2 text-[11px] font-semibold text-[#273444]">
-                {formatFechaCorta(diasSemana[0])} —{" "}
-                {formatFechaCorta(diasSemana[4])}
+                {formatFechaCorta(primerDiaSemana)} —{" "}
+                {formatFechaCorta(ultimoDiaSemana)}
               </div>
               <button
                 onClick={() => cambiarSemana(1)}
-                className="inline-flex h-8 w-7 items-center justify-center rounded-md text-[#6B7280] transition-colors hover:bg-[#ECEFF3] hover:text-[#4B5563]"
-                title="Semana siguiente"
+                disabled={!puedeSemanaSiguiente}
+                className="inline-flex h-8 w-7 items-center justify-center rounded-md text-[#6B7280] transition-colors hover:bg-[#ECEFF3] hover:text-[#4B5563] disabled:cursor-not-allowed disabled:opacity-30"
+                title={
+                  puedeSemanaSiguiente
+                    ? "Semana siguiente"
+                    : "Última semana del trimestre"
+                }
               >
                 <FaChevronRight className="text-[10px]" />
               </button>
-              <button
-                onClick={irAHoy}
-                className="inline-flex h-8 items-center rounded-md bg-[#ECEFF3] px-2 text-[11px] font-semibold text-[#4B5563] transition-colors hover:bg-[#E4E8EE]"
-              >
-                Hoy
-              </button>
+              {hoyEnTrimestre && (
+                <button
+                  onClick={irAHoy}
+                  className="inline-flex h-8 items-center rounded-md bg-[#ECEFF3] px-2 text-[11px] font-semibold text-[#4B5563] transition-colors hover:bg-[#E4E8EE]"
+                >
+                  Hoy
+                </button>
+              )}
             </div>
           )}
           {tipoReporte === "mensual" && (
             <div className="flex shrink-0 items-center gap-1">
               <button
                 onClick={() => cambiarMes(-1)}
-                className="inline-flex h-8 w-7 items-center justify-center rounded-md text-[#6B7280] transition-colors hover:bg-[#ECEFF3] hover:text-[#4B5563]"
-                title="Mes anterior"
+                disabled={!puedeMesAnterior}
+                className="inline-flex h-8 w-7 items-center justify-center rounded-md text-[#6B7280] transition-colors hover:bg-[#ECEFF3] hover:text-[#4B5563] disabled:cursor-not-allowed disabled:opacity-30"
+                title={
+                  puedeMesAnterior ? "Mes anterior" : "Primer mes del trimestre"
+                }
               >
                 <FaChevronLeft className="text-[10px]" />
               </button>
@@ -2142,32 +2255,31 @@ export default function ReporteAsistencias() {
               </div>
               <button
                 onClick={() => cambiarMes(1)}
-                className="inline-flex h-8 w-7 items-center justify-center rounded-md text-[#6B7280] transition-colors hover:bg-[#ECEFF3] hover:text-[#4B5563]"
-                title="Mes siguiente"
+                disabled={!puedeMesSiguiente}
+                className="inline-flex h-8 w-7 items-center justify-center rounded-md text-[#6B7280] transition-colors hover:bg-[#ECEFF3] hover:text-[#4B5563] disabled:cursor-not-allowed disabled:opacity-30"
+                title={
+                  puedeMesSiguiente
+                    ? "Mes siguiente"
+                    : "Último mes del trimestre"
+                }
               >
                 <FaChevronRight className="text-[10px]" />
               </button>
-              <button
-                onClick={irAHoy}
-                className="inline-flex h-8 items-center rounded-md bg-[#ECEFF3] px-2 text-[11px] font-semibold text-[#4B5563] transition-colors hover:bg-[#E4E8EE]"
-              >
-                Hoy
-              </button>
+              {hoyEnTrimestre && (
+                <button
+                  onClick={irAHoy}
+                  className="inline-flex h-8 items-center rounded-md bg-[#ECEFF3] px-2 text-[11px] font-semibold text-[#4B5563] transition-colors hover:bg-[#E4E8EE]"
+                >
+                  Hoy
+                </button>
+              )}
             </div>
           )}
-          {tipoReporte === "trimestral" && (
-            <select
-              value={periodoSeleccionado}
-              onChange={(e) => setPeriodoSeleccionado(e.target.value)}
-              className="h-8 max-w-52 shrink-0 truncate rounded-md border border-[#BFC9D4] bg-[#FFFFFF] px-2 text-[11px] font-semibold text-[#4B5563] focus:border-[#244563] focus:outline-none focus:ring-2 focus:ring-[#244563]/20 sm:max-w-none"
-            >
-              {periodos.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.nombre} ({formatFechaCorta(parseFechaLocal(p.fechaInicio))}{" "}
-                  - {formatFechaCorta(parseFechaLocal(p.fechaFin))})
-                </option>
-              ))}
-            </select>
+          {tipoReporte === "trimestral" && periodoReporte && (
+            <div className="inline-flex h-8 shrink-0 items-center truncate rounded-md border border-[#D8DEE6] bg-[#FFFFFF] px-2 text-[11px] font-semibold text-[#273444]">
+              {formatFechaCorta(parseFechaLocal(rangoInicio))} —{" "}
+              {formatFechaCorta(parseFechaLocal(rangoFin))}
+            </div>
           )}
 
           <div className="relative ml-auto shrink-0">
@@ -2947,8 +3059,8 @@ export default function ReporteAsistencias() {
                     Justificar Inasistencias
                   </h3>
                   <p className="mt-0.5 text-[10px] text-[#64748B]">
-                    Semana del {formatFechaCorta(diasSemana[0])} al{" "}
-                    {formatFechaCorta(diasSemana[4])}
+                    Semana del {formatFechaCorta(primerDiaSemana)} al{" "}
+                    {formatFechaCorta(ultimoDiaSemana)}
                   </p>
                 </div>
               </div>
@@ -3027,7 +3139,7 @@ export default function ReporteAsistencias() {
                               {formatFechaCompleta(dia)}
                             </div>
                             <div className="text-[10px] text-[#6B7280]">
-                              {NOMBRES_DIAS[i]}
+                              {nombreDia(dia)}
                             </div>
                           </div>
                         </div>

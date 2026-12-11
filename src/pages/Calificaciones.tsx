@@ -260,11 +260,14 @@ const calcularNotaFinal = (
   }
 };
 
+// ✅ REGLA DE EDICIÓN DE NOTAS (lista, matriz y ficha):
+// - Sin refuerzo  → la nota se edita directamente. Si es < 7 se ofrece el primer refuerzo.
+// - Con refuerzo  → la nota original queda bloqueada y SOLO se modifica aplicando
+//   más refuerzos, sin importar si la nota final es mayor o menor que 7.
 const puedeRecibirOtroRefuerzo = (
   notaOriginal: number,
   refuerzo?: RefuerzoData | null,
-  estrategiaDefault: EstrategiaNota = "promediar",
-): boolean => calcularNotaFinal(notaOriginal, refuerzo, estrategiaDefault) < 7;
+): boolean => !!refuerzo || notaOriginal < 7;
 const esBachillerato = (gradoNombre: string): boolean =>
   gradoNombre.includes("8vo") ||
   gradoNombre.includes("9no") ||
@@ -462,6 +465,12 @@ function ContenidoCalificaciones() {
     fecha: new Date().toISOString().split("T")[0],
     estrategia: "promediar" as EstrategiaNota,
   });
+  // Nota original de la calificación a la que se aplica el refuerzo.
+  // Se fija al abrir el modal (lista, matriz o ficha) para no depender de que
+  // el listener de la actividad recién seleccionada haya respondido.
+  const [refuerzoNotaOriginal, setRefuerzoNotaOriginal] = useState<
+    string | null
+  >(null);
   const [showFichaModal, setShowFichaModal] = useState(false);
   const [fichaEstudianteId, setFichaEstudianteId] = useState<string | null>(
     null,
@@ -1798,28 +1807,30 @@ function ContenidoCalificaciones() {
         const notaNum = parseFloat(calificacion.nota);
         if (isNaN(notaNum) || notaNum < 0 || notaNum > 10) return;
         const existente = existentesMap.get(est.id);
+        // Con refuerzo (leído fresco de Firestore) la nota original NO se toca:
+        // solo puede cambiar la observación. Sin refuerzo se guarda lo digitado.
         const notaPersistir = existente?.data.refuerzo
           ? round2(existente.data.nota)
           : round2(notaNum);
+        // El campo `refuerzo` nunca se escribe desde aquí: solo lo modifica
+        // aplicarRefuerzo. Así no se pisa un refuerzo aplicado mientras tanto.
         const datos = {
           estudianteId: est.id,
           actividadId: selectedActividadId,
           nota: notaPersistir,
           observacion: calificacion.observacion || "",
-          refuerzo: calificacion.refuerzo || existente?.data.refuerzo || null,
           updatedAt: serverTimestamp(),
         };
         if (
           existente &&
           existente.data.nota === datos.nota &&
-          (existente.data.observacion || "") === datos.observacion &&
-          JSON.stringify(existente.data.refuerzo || null) ===
-            JSON.stringify(datos.refuerzo)
+          (existente.data.observacion || "") === datos.observacion
         )
           return;
         if (!existente) {
           batch.set(doc(collection(db, "calificaciones")), {
             ...datos,
+            refuerzo: null,
             docenteId: user?.uid || "",
             createdAt: serverTimestamp(),
           });
@@ -1998,6 +2009,31 @@ function ContenidoCalificaciones() {
       mostrarToast("success", "Refuerzo aplicado", "Se aplicó correctamente.");
       setShowRefuerzoModal(false);
       setRefuerzoEstudianteId(null);
+      setRefuerzoNotaOriginal(null);
+
+      // ✅ Si la ficha de este estudiante está abierta, se actualiza SOLO la
+      // actividad reforzada. No se recarga la ficha completa para no perder
+      // otras notas u observaciones que el docente aún no ha guardado.
+      if (showFichaModal && fichaEstudianteId === refuerzoEstudianteId) {
+        const actId = selectedActividadId;
+        const refuerzoFicha: RefuerzoData = {
+          ...refuerzoData,
+          aplicadoPor: refuerzoData.aplicadoPor || user?.uid || "",
+        } as RefuerzoData;
+        setFichaBase((prev) =>
+          prev[actId]
+            ? {
+                ...prev,
+                [actId]: { ...prev[actId], refuerzo: refuerzoFicha },
+              }
+            : prev,
+        );
+        // La nota original ya no es editable: se descarta cualquier borrador.
+        setFichaNotas((prev) => ({
+          ...prev,
+          [actId]: String(round2(calificacionActual.nota)),
+        }));
+      }
 
       await cargarCalificaciones(selectedActividadId);
 
@@ -2049,12 +2085,6 @@ function ContenidoCalificaciones() {
         cacheInvalidate(`calificaciones_${selectedActividadId}`);
       cacheInvalidate(`calificacionesMatriz_${destrezaEfectivaId}`);
       cacheInvalidate(`actividades_${destrezaEfectivaId}`);
-
-      // ✅ NUEVO: Si la ficha está abierta, recargarla para reflejar el refuerzo
-      if (showFichaModal && fichaEstudianteId) {
-        await abrirFichaEstudiante(fichaEstudianteId);
-      }
-
       setIsSaving(false);
     }
   };
@@ -2117,7 +2147,7 @@ function ContenidoCalificaciones() {
         mostrarToast(
           "warning",
           "Nota original protegida",
-          "Esta actividad ya tiene refuerzo. No se puede editar la nota original desde la matriz; si la nota final es menor que 7, selecciona la celda para aplicar otro refuerzo.",
+          "Esta actividad ya tiene refuerzo. La nota solo puede modificarse aplicando otro refuerzo.",
         );
         setCeldaActiva(null);
         setNotaTemporal("");
@@ -2282,17 +2312,43 @@ function ContenidoCalificaciones() {
     try {
       const validarOperacion = capturarOperacion();
       validarNomina();
+      // ✅ Releer SOLO las calificaciones que cambiaron: si alguna recibió un
+      // refuerzo después de abrir la ficha (desde lista, matriz u otro docente),
+      // su nota original no se sobrescribe; solo se guarda la observación.
+      const idsCambiados = cambios.map((c) => c.actividadId);
+      const frescas = new Map<string, CalificacionData>();
+      for (let i = 0; i < idsCambiados.length; i += 30) {
+        const snap = await getDocs(
+          query(
+            collection(db, "calificaciones"),
+            where("estudianteId", "==", fichaEstudianteId),
+            where("actividadId", "in", idsCambiados.slice(i, i + 30)),
+          ),
+        );
+        snap.docs.forEach((d) => {
+          const data = d.data() as CalificacionData;
+          frescas.set(data.actividadId, { ...data, id: d.id });
+        });
+      }
+      validarOperacion();
       const batch = writeBatch(db);
       cambios.forEach((c) => {
         const base = fichaBase[c.actividadId];
+        const fresca = frescas.get(c.actividadId);
+        const notaFinal = fresca?.refuerzo ? round2(fresca.nota) : c.nota;
+        // El campo `refuerzo` no se escribe desde la ficha: solo aplicarRefuerzo lo modifica.
         const datos = {
           estudianteId: fichaEstudianteId,
           actividadId: c.actividadId,
-          nota: c.nota,
+          nota: notaFinal,
           observacion: c.observacion,
-          refuerzo: base?.refuerzo || null,
           updatedAt: serverTimestamp(),
         };
+        if (fresca?.id && !base?.calId) {
+          // Otro docente creó la calificación mientras la ficha estaba abierta.
+          batch.update(doc(db, "calificaciones", fresca.id), datos);
+          return;
+        }
         if (base?.calId) {
           const aud: Record<string, unknown> = {};
           if (base.docenteId && base.docenteId !== user?.uid) {
@@ -2311,6 +2367,7 @@ function ContenidoCalificaciones() {
         } else {
           batch.set(doc(collection(db, "calificaciones")), {
             ...datos,
+            refuerzo: null,
             docenteId: user?.uid || "",
             createdAt: serverTimestamp(),
           });
@@ -2405,7 +2462,7 @@ function ContenidoCalificaciones() {
       mostrarToast(
         "info",
         "Nota original protegida",
-        "Esta actividad ya tiene refuerzo. Si la nota final sigue por debajo de 7, puedes aplicar otro refuerzo sin modificar la nota original.",
+        "Esta actividad ya tiene refuerzo. La nota solo puede modificarse aplicando otro refuerzo.",
       );
       return;
     }
@@ -3987,8 +4044,6 @@ function ContenidoCalificaciones() {
                               puedeRecibirOtroRefuerzo(
                                 notaOriginal,
                                 calificacion?.refuerzo,
-                                actividadSeleccionada?.estrategiaNota ||
-                                  "promediar",
                               ) &&
                               !bloqueadoPorAusenciaHoy;
                             const esDeOtroDocente =
@@ -4172,7 +4227,7 @@ function ContenidoCalificaciones() {
                                           placeholder="0-10"
                                           title={
                                             tieneRefuerzo
-                                              ? "Nota final después del refuerzo (solo lectura)"
+                                              ? "Nota final con refuerzo (solo lectura). Para modificarla usa «Otro refuerzo»."
                                               : esConsolidadoSel
                                                 ? "Nota consolidada (promedio de actividades agrupadas)"
                                                 : undefined
@@ -4208,6 +4263,7 @@ function ContenidoCalificaciones() {
                                           <button
                                             onClick={() => {
                                               setRefuerzoEstudianteId(est.id);
+                                              setRefuerzoNotaOriginal(notaStr);
                                               setRefuerzoForm({
                                                 nota: 7,
                                                 detalle: "",
@@ -4221,11 +4277,17 @@ function ContenidoCalificaciones() {
                                               setShowRefuerzoModal(true);
                                             }}
                                             className="inline-flex h-8 items-center gap-1 rounded-md bg-orange-50 px-2 text-[10px] font-semibold text-[#A9501A] ring-1 ring-inset ring-orange-200 transition-colors hover:bg-orange-100"
-                                            title="Aplicar refuerzo"
+                                            title={
+                                              tieneRefuerzo
+                                                ? "Aplicar otro refuerzo (única forma de modificar esta nota)"
+                                                : "Aplicar refuerzo"
+                                            }
                                           >
                                             <FaSyncAlt className="text-[10px]" />{" "}
                                             <span className="hidden sm:inline">
-                                              Refuerzo
+                                              {tieneRefuerzo
+                                                ? "Otro refuerzo"
+                                                : "Refuerzo"}
                                             </span>
                                             <span className="sm:hidden">
                                               Ref.
@@ -4471,10 +4533,34 @@ function ContenidoCalificaciones() {
                                     : nf >= 5
                                       ? "bg-amber-50 text-amber-700"
                                       : "bg-red-50 text-[#AD3038]";
-                              const necesitaRefuerzo =
-                                !esGradoInicialActual &&
+                              // Con refuerzo: la celda NO se edita, cada clic abre otro refuerzo
+                              // (sin importar si la nota final es mayor o menor que 7).
+                              // Sin refuerzo: la celda se edita directamente y, si la nota es < 7,
+                              // aparece el botón ↻ para aplicar el primer refuerzo.
+                              const tieneRefuerzoCelda = !!cal.refuerzo;
+                              const puedeRefuerzoCelda =
                                 !a.esConsolidado &&
-                                nf < 7;
+                                !bloqueada &&
+                                (tieneRefuerzoCelda ||
+                                  (!esGradoInicialActual &&
+                                    puedeRecibirOtroRefuerzo(
+                                      cal.nota,
+                                      cal.refuerzo,
+                                    )));
+                              const abrirRefuerzoCelda = () => {
+                                setRefuerzoEstudianteId(est.id);
+                                setRefuerzoNotaOriginal(
+                                  String(round2(cal.nota)),
+                                );
+                                setRefuerzoForm({
+                                  nota: 7,
+                                  detalle: "",
+                                  fecha: new Date().toISOString().split("T")[0],
+                                  estrategia: a.estrategiaNota || "promediar",
+                                });
+                                setSelectedActividadId(a.id || "");
+                                setShowRefuerzoModal(true);
+                              };
                               if (a.esConsolidado) {
                                 return (
                                   <td
@@ -4531,53 +4617,54 @@ function ContenidoCalificaciones() {
                                       className="h-6 w-11 rounded border border-[#C96522] bg-[#FFF7ED] px-1 text-center text-[10px] font-bold focus:outline-none focus:ring-2 focus:ring-[#C96522]/25"
                                     />
                                   ) : (
-                                    <button
-                                      onClick={() => {
-                                        if (necesitaRefuerzo) {
-                                          setRefuerzoEstudianteId(est.id);
-                                          setRefuerzoForm({
-                                            nota: 7,
-                                            detalle: "",
-                                            fecha: new Date()
-                                              .toISOString()
-                                              .split("T")[0],
-                                            estrategia:
-                                              a.estrategiaNota || "promediar",
-                                          });
-                                          setSelectedActividadId(a.id || "");
-                                          setShowRefuerzoModal(true);
-                                        } else if (cal.refuerzo) {
-                                          // Nota final aprobada: no se edita ni se abre otro refuerzo.
-                                          return;
-                                        } else {
+                                    <div className="inline-flex items-center gap-0.5">
+                                      <button
+                                        onClick={() => {
+                                          if (bloqueada) return;
+                                          if (tieneRefuerzoCelda) {
+                                            // Nota con refuerzo: solo se modifica con otro refuerzo.
+                                            abrirRefuerzoCelda();
+                                            return;
+                                          }
                                           setCeldaActiva({
                                             estudianteId: est.id,
                                             actividadId: a.id,
                                           });
                                           setNotaTemporal(String(cal.nota));
+                                        }}
+                                        disabled={bloqueada}
+                                        className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+                                          bloqueada
+                                            ? "cursor-not-allowed opacity-80"
+                                            : "cursor-pointer hover:ring-2 hover:ring-[#FDBA74]/40"
+                                        } ${cls}`}
+                                        title={
+                                          bloqueada
+                                            ? "Bloqueado por ausencia"
+                                            : tieneRefuerzoCelda
+                                              ? `Nota final ${round2(nf)} (con refuerzo) · clic para aplicar otro refuerzo`
+                                              : `${round2(nf)} · clic para editar`
                                         }
-                                      }}
-                                      disabled={!!cal.refuerzo && nf >= 7}
-                                      className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
-                                        cal.refuerzo && nf >= 7
-                                          ? "cursor-not-allowed opacity-80"
-                                          : "cursor-pointer hover:ring-2 hover:ring-[#FDBA74]/40"
-                                      } ${cls}`}
-                                      title={
-                                        necesitaRefuerzo
-                                          ? `Nota ${round2(nf)} · clic para aplicar otro refuerzo`
-                                          : cal.refuerzo
-                                            ? `Nota final ${round2(nf)} · aprobada y protegida contra edición`
-                                            : `${round2(nf)} · clic para editar`
-                                      }
-                                    >
-                                      {round2(nf)}
-                                      {cal.refuerzo && (
-                                        <span className="ml-0.5 text-[9px]">
-                                          ✓
-                                        </span>
-                                      )}
-                                    </button>
+                                      >
+                                        {round2(nf)}
+                                        {tieneRefuerzoCelda && (
+                                          <span className="ml-0.5 text-[9px]">
+                                            ✓
+                                          </span>
+                                        )}
+                                      </button>
+                                      {!tieneRefuerzoCelda &&
+                                        puedeRefuerzoCelda && (
+                                          <button
+                                            type="button"
+                                            onClick={abrirRefuerzoCelda}
+                                            className="inline-flex h-5 w-5 items-center justify-center rounded bg-orange-50 text-[#A9501A] ring-1 ring-inset ring-orange-200 transition-colors hover:bg-orange-100"
+                                            title="Aplicar refuerzo"
+                                          >
+                                            <FaSyncAlt className="text-[8px]" />
+                                          </button>
+                                        )}
+                                    </div>
                                   )}
                                 </td>
                               );
@@ -5574,7 +5661,7 @@ function ContenidoCalificaciones() {
                                 title={
                                   a.esConsolidado
                                     ? "Nota consolidada (solo lectura)"
-                                    : "Nota final con refuerzo (solo lectura)"
+                                    : "Nota final con refuerzo (solo lectura). Para modificarla usa «Otro refuerzo»."
                                 }
                               >
                                 {round2(
@@ -5606,19 +5693,27 @@ function ContenidoCalificaciones() {
                               />
                             )}
 
+                            {/* Con refuerzo: siempre se puede aplicar otro (única vía para
+                                modificar la nota). Sin refuerzo: se ofrece si la nota
+                                GUARDADA es < 7; la nota se sigue editando en el input. */}
                             {!bloqueada &&
                               !a.esConsolidado &&
-                              ((notaNumerica !== undefined &&
-                                notaNumerica < 7 &&
-                                !tieneRefuerzo) ||
-                                (notaFinalRef !== null &&
-                                  notaFinalRef < 7)) && (
+                              (tieneRefuerzo ||
+                                (!esGradoInicialActual &&
+                                  !!base?.calId &&
+                                  puedeRecibirOtroRefuerzo(
+                                    parseFloat(base.notaGuardada),
+                                    null,
+                                  ))) && (
                                 <button
                                   onClick={() => {
                                     const baseFicha = fichaBase[a.id as string];
                                     if (baseFicha?.calId && fichaEstudianteId) {
                                       setRefuerzoEstudianteId(
                                         fichaEstudianteId,
+                                      );
+                                      setRefuerzoNotaOriginal(
+                                        baseFicha.notaGuardada,
                                       );
                                       setRefuerzoForm({
                                         nota: 7,
@@ -5870,7 +5965,8 @@ function ContenidoCalificaciones() {
                   <p className="mt-1">
                     Nota original{" "}
                     <strong>
-                      {calificaciones[refuerzoEstudianteId]?.nota || "0"}
+                      {refuerzoNotaOriginal ??
+                        (calificaciones[refuerzoEstudianteId]?.nota || "0")}
                     </strong>{" "}
                     + Refuerzo <strong>{refuerzoForm.nota}</strong>
                   </p>
@@ -5880,7 +5976,9 @@ function ContenidoCalificaciones() {
                       {round2(
                         calcularNotaFinal(
                           parseFloat(
-                            calificaciones[refuerzoEstudianteId]?.nota || "0",
+                            refuerzoNotaOriginal ??
+                              (calificaciones[refuerzoEstudianteId]?.nota ||
+                                "0"),
                           ) || 0,
                           {
                             nota: refuerzoForm.nota || 0,
@@ -5902,6 +6000,7 @@ function ContenidoCalificaciones() {
                 onClick={() => {
                   setShowRefuerzoModal(false);
                   setRefuerzoEstudianteId(null);
+                  setRefuerzoNotaOriginal(null);
                 }}
                 disabled={isSaving}
                 className="inline-flex h-8 items-center justify-center rounded-md border border-[#BFC9D4] bg-[#FFFFFF] px-3 text-[11px] font-semibold text-[#4B5563] transition-colors hover:bg-[#ECEFF3] disabled:opacity-50"
