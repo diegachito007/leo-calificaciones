@@ -50,6 +50,7 @@ import {
   FaUserTie,
   FaPhone,
   FaIdCard,
+  FaWhatsapp,
 } from "react-icons/fa";
 import * as XLSX from "xlsx";
 
@@ -93,12 +94,49 @@ type EstudianteConRepresentante = Estudiante & {
   nombreRepresentante?: string;
   celularRepresentante?: string;
   tipoSangre?: string;
+  celular?: string;
 };
 
 // Tipos de sangre del selector. Si el del estudiante no está aquí,
 // se elige "Otro (escribir)" y se ingresa a mano.
 const TIPOS_SANGRE = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"];
 const TIPO_SANGRE_OTRO = "__otro__";
+
+// Enlace de WhatsApp para un celular de Ecuador (09XXXXXXXX → 5939XXXXXXXX).
+// Devuelve null si el número no está completo.
+const enlaceWhatsApp = (celular?: string | null): string | null => {
+  const d = (celular || "").replace(/\D/g, "");
+  if (d.length === 10 && d.startsWith("0")) return `https://wa.me/593${d.slice(1)}`;
+  if (d.length === 12 && d.startsWith("593")) return `https://wa.me/${d}`;
+  return null;
+};
+
+// Botón verde de WhatsApp; no se muestra si no hay celular válido.
+function BotonWhatsApp({
+  celular,
+  quien,
+  className = "",
+}: {
+  celular?: string | null;
+  quien: string;
+  className?: string;
+}) {
+  const url = enlaceWhatsApp(celular);
+  if (!url) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`Abrir WhatsApp del ${quien}`}
+      aria-label={`Abrir WhatsApp del ${quien}`}
+      onClick={(e) => e.stopPropagation()}
+      className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#25D366] transition-colors hover:bg-[#25D366]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#25D366]/40 ${className}`}
+    >
+      <FaWhatsapp className="text-[14px]" />
+    </a>
+  );
+}
 
 export default function Estudiantes() {
   const { user, userData } = useAuth();
@@ -119,6 +157,7 @@ export default function Estudiantes() {
     nombreRepresentante: "", // ✅ NUEVO
     celularRepresentante: "", // ✅ NUEVO
     tipoSangre: "",
+    celular: "",
   });
   // true cuando el tipo de sangre se escribe a mano ("Otro")
   const [tipoSangreOtro, setTipoSangreOtro] = useState(false);
@@ -131,8 +170,8 @@ export default function Estudiantes() {
     isOpen: false,
     title: "",
     message: "",
-    onConfirm: () => { },
-    onCancel: () => { },
+    onConfirm: () => {},
+    onCancel: () => {},
   });
 
   const modalRef = useRef<HTMLDivElement>(null);
@@ -245,6 +284,7 @@ export default function Estudiantes() {
       nombreRepresentante: "",
       celularRepresentante: "",
       tipoSangre: "",
+      celular: "",
     });
     setTipoSangreOtro(false);
     setEditingId(null);
@@ -280,10 +320,10 @@ export default function Estudiantes() {
   const claveCache =
     ready && !docenteSinGrados
       ? claveConsultaEstudiantes(
-        accesoCache,
-        anioActivo?.id || "",
-        gradoEfectivoId,
-      )
+          accesoCache,
+          anioActivo?.id || "",
+          gradoEfectivoId,
+        )
       : "";
   const leerCache = () => leerEstudiantesCache(claveCache);
   const nomina = useSyncExternalStore(
@@ -333,6 +373,8 @@ export default function Estudiantes() {
           Género: est.sexo || "—",
           "Tipo de Sangre":
             (est as EstudianteConRepresentante).tipoSangre || "—",
+          "Celular Estudiante":
+            (est as EstudianteConRepresentante).celular || "—",
           "Cédula Representante": est.cedulaRepresentante || "—",
           "Nombre Representante": est.nombreRepresentante || "—",
           "Celular Representante": est.celularRepresentante || "—",
@@ -632,6 +674,9 @@ export default function Estudiantes() {
       formData.nombres,
       editingId || undefined,
     );
+    const celularEst = formData.celular.trim();
+    if (celularEst && !/^\d{10}$/.test(celularEst))
+      errors.push("El celular del estudiante debe tener 10 dígitos (Ej: 0991234567).");
     if (errors.length > 0) {
       setValidationErrors(errors);
       return;
@@ -650,6 +695,7 @@ export default function Estudiantes() {
             nombreRepresentante: formData.nombreRepresentante.trim(),
             celularRepresentante: formData.celularRepresentante.trim(),
             tipoSangre: formData.tipoSangre.trim().toUpperCase(),
+            celular: formData.celular.trim(),
             updatedAt: serverTimestamp(),
           }),
         );
@@ -695,6 +741,7 @@ export default function Estudiantes() {
       nombreRepresentante: estudiante.nombreRepresentante || "",
       celularRepresentante: estudiante.celularRepresentante || "",
       tipoSangre: estudiante.tipoSangre || "",
+      celular: estudiante.celular || "",
     });
     // Si el valor guardado no es uno de la lista, se muestra como "Otro".
     setTipoSangreOtro(
@@ -925,10 +972,11 @@ export default function Estudiantes() {
                 <button
                   key={grado.id}
                   onClick={() => setSelectedGradoId(grado.id)}
-                  className={`min-h-8 px-4 rounded-md text-[11px] font-medium transition-colors border flex items-center gap-2 ${gradoEfectivoId === grado.id
+                  className={`min-h-8 px-4 rounded-md text-[11px] font-medium transition-colors border flex items-center gap-2 ${
+                    gradoEfectivoId === grado.id
                       ? "bg-[#244563] text-white border-[#244563]"
                       : "bg-[#FFFFFF] text-[#4B5563] border-[#D8DEE6] hover:border-[#C96522]"
-                    } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
+                  } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
                 >
                   <span>
                     {grado.nombre} - {grado.paralelo}
@@ -1136,6 +1184,33 @@ export default function Estudiantes() {
                       />
                     )}
                   </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-[#4B5563] uppercase tracking-wider mb-1">
+                      Celular del Estudiante
+                    </label>
+                    <div className="relative">
+                      <FaPhone className="absolute left-3 top-1/2 transform -translate-y-1/2 text-[#9CA3AF] text-[10px]" />
+                      <input
+                        type="tel"
+                        inputMode="numeric"
+                        value={formData.celular}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            celular: e.target.value.replace(/\D/g, ""),
+                          })
+                        }
+                        placeholder="Ej: 0991234567 (opcional)"
+                        maxLength={10}
+                        className="h-8 w-full border border-[#BFC9D4] rounded-md pl-9 pr-9 text-[11px] focus:ring-2 focus:ring-[#244563]/20 focus:border-[#244563] transition-colors focus:outline-none bg-[#FFFFFF] text-[#374151]"
+                      />
+                      <BotonWhatsApp
+                        celular={formData.celular}
+                        quien="estudiante"
+                        className="absolute right-1 top-1/2 -translate-y-1/2"
+                      />
+                    </div>
+                  </div>
                   <div className="flex items-center pt-6">
                     <input
                       type="checkbox"
@@ -1181,7 +1256,7 @@ export default function Estudiantes() {
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[10px] font-semibold text-[#4B5563] uppercase tracking-wider mb-1">
-                      Cédula/Código
+                      Cédula del Representante
                     </label>
                     <div className="relative">
                       <FaIdCard className="absolute left-3 top-1/2 transform -translate-y-1/2 text-[#9CA3AF] text-[10px]" />
@@ -1234,7 +1309,12 @@ export default function Estudiantes() {
                         }
                         placeholder="Ej: 0991234567"
                         maxLength={10}
-                        className="h-8 w-full border border-[#BFC9D4] rounded-md pl-9 pr-3 text-[11px] focus:ring-2 focus:ring-[#244563] focus:border-[#244563] transition-colors focus:outline-none bg-[#FFFFFF] text-[#374151]"
+                        className="h-8 w-full border border-[#BFC9D4] rounded-md pl-9 pr-9 text-[11px] focus:ring-2 focus:ring-[#244563] focus:border-[#244563] transition-colors focus:outline-none bg-[#FFFFFF] text-[#374151]"
+                      />
+                      <BotonWhatsApp
+                        celular={formData.celularRepresentante}
+                        quien="representante"
+                        className="absolute right-1 top-1/2 -translate-y-1/2"
                       />
                     </div>
                   </div>
@@ -1532,6 +1612,30 @@ export default function Estudiantes() {
                                     {est.conAdaptacion && (
                                       <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[#ECEFF3] border border-[#D8DEE6] text-[#4B5563] rounded text-[10px] font-bold">
                                         Adaptación
+                                      </span>
+                                    )}
+                                    {enlaceWhatsApp(
+                                      (est as EstudianteConRepresentante)
+                                        .celular,
+                                    ) && (
+                                      <span className="inline-flex items-center gap-0.5 text-[10px] text-[#64748B]">
+                                        <BotonWhatsApp
+                                          celular={
+                                            (est as EstudianteConRepresentante)
+                                              .celular
+                                          }
+                                          quien="estudiante"
+                                        />
+                                        Est.
+                                      </span>
+                                    )}
+                                    {enlaceWhatsApp(est.celularRepresentante) && (
+                                      <span className="inline-flex items-center gap-0.5 text-[10px] text-[#64748B]">
+                                        <BotonWhatsApp
+                                          celular={est.celularRepresentante}
+                                          quien="representante"
+                                        />
+                                        Rep.
                                       </span>
                                     )}
                                   </div>
