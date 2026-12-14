@@ -92,7 +92,13 @@ type EstudianteConRepresentante = Estudiante & {
   cedulaRepresentante?: string;
   nombreRepresentante?: string;
   celularRepresentante?: string;
+  tipoSangre?: string;
 };
+
+// Tipos de sangre del selector. Si el del estudiante no está aquí,
+// se elige "Otro (escribir)" y se ingresa a mano.
+const TIPOS_SANGRE = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"];
+const TIPO_SANGRE_OTRO = "__otro__";
 
 export default function Estudiantes() {
   const { user, userData } = useAuth();
@@ -112,7 +118,10 @@ export default function Estudiantes() {
     cedulaRepresentante: "", // ✅ NUEVO
     nombreRepresentante: "", // ✅ NUEVO
     celularRepresentante: "", // ✅ NUEVO
+    tipoSangre: "",
   });
+  // true cuando el tipo de sangre se escribe a mano ("Otro")
+  const [tipoSangreOtro, setTipoSangreOtro] = useState(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [showMassiveForm, setShowMassiveForm] = useState(false);
   const [massiveData, setMassiveData] = useState("");
@@ -122,8 +131,8 @@ export default function Estudiantes() {
     isOpen: false,
     title: "",
     message: "",
-    onConfirm: () => {},
-    onCancel: () => {},
+    onConfirm: () => { },
+    onCancel: () => { },
   });
 
   const modalRef = useRef<HTMLDivElement>(null);
@@ -235,7 +244,9 @@ export default function Estudiantes() {
       cedulaRepresentante: "",
       nombreRepresentante: "",
       celularRepresentante: "",
+      tipoSangre: "",
     });
+    setTipoSangreOtro(false);
     setEditingId(null);
     setValidationErrors([]);
   };
@@ -269,10 +280,10 @@ export default function Estudiantes() {
   const claveCache =
     ready && !docenteSinGrados
       ? claveConsultaEstudiantes(
-          accesoCache,
-          anioActivo?.id || "",
-          gradoEfectivoId,
-        )
+        accesoCache,
+        anioActivo?.id || "",
+        gradoEfectivoId,
+      )
       : "";
   const leerCache = () => leerEstudiantesCache(claveCache);
   const nomina = useSyncExternalStore(
@@ -320,6 +331,8 @@ export default function Estudiantes() {
           "Cédula/Código": est.cedula || "—",
           "Apellidos y Nombres": `${est.apellidos} ${est.nombres}`,
           Género: est.sexo || "—",
+          "Tipo de Sangre":
+            (est as EstudianteConRepresentante).tipoSangre || "—",
           "Cédula Representante": est.cedulaRepresentante || "—",
           "Nombre Representante": est.nombreRepresentante || "—",
           "Celular Representante": est.celularRepresentante || "—",
@@ -636,6 +649,7 @@ export default function Estudiantes() {
             cedulaRepresentante: formData.cedulaRepresentante.trim(),
             nombreRepresentante: formData.nombreRepresentante.trim(),
             celularRepresentante: formData.celularRepresentante.trim(),
+            tipoSangre: formData.tipoSangre.trim().toUpperCase(),
             updatedAt: serverTimestamp(),
           }),
         );
@@ -680,7 +694,12 @@ export default function Estudiantes() {
       cedulaRepresentante: estudiante.cedulaRepresentante || "",
       nombreRepresentante: estudiante.nombreRepresentante || "",
       celularRepresentante: estudiante.celularRepresentante || "",
+      tipoSangre: estudiante.tipoSangre || "",
     });
+    // Si el valor guardado no es uno de la lista, se muestra como "Otro".
+    setTipoSangreOtro(
+      !!estudiante.tipoSangre && !TIPOS_SANGRE.includes(estudiante.tipoSangre),
+    );
     setEditingId(estudiante.id);
     setValidationErrors([]);
   };
@@ -906,11 +925,10 @@ export default function Estudiantes() {
                 <button
                   key={grado.id}
                   onClick={() => setSelectedGradoId(grado.id)}
-                  className={`min-h-8 px-4 rounded-md text-[11px] font-medium transition-colors border flex items-center gap-2 ${
-                    gradoEfectivoId === grado.id
+                  className={`min-h-8 px-4 rounded-md text-[11px] font-medium transition-colors border flex items-center gap-2 ${gradoEfectivoId === grado.id
                       ? "bg-[#244563] text-white border-[#244563]"
                       : "bg-[#FFFFFF] text-[#4B5563] border-[#D8DEE6] hover:border-[#C96522]"
-                  } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
+                    } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
                 >
                   <span>
                     {grado.nombre} - {grado.paralelo}
@@ -1073,6 +1091,51 @@ export default function Estudiantes() {
                       <option value="F">Femenino (F)</option>
                     </select>
                   </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-[#4B5563] uppercase tracking-wider mb-1">
+                      Tipo de Sangre
+                    </label>
+                    <select
+                      value={
+                        tipoSangreOtro ? TIPO_SANGRE_OTRO : formData.tipoSangre
+                      }
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v === TIPO_SANGRE_OTRO) {
+                          setTipoSangreOtro(true);
+                          setFormData({ ...formData, tipoSangre: "" });
+                        } else {
+                          setTipoSangreOtro(false);
+                          setFormData({ ...formData, tipoSangre: v });
+                        }
+                      }}
+                      className="h-8 w-full border border-[#BFC9D4] rounded-md px-3 text-[11px] focus:ring-2 focus:ring-[#244563]/20 focus:border-[#244563] transition-colors bg-[#FFFFFF] focus:outline-none text-[#374151]"
+                    >
+                      <option value="">Sin especificar</option>
+                      {TIPOS_SANGRE.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                      <option value={TIPO_SANGRE_OTRO}>Otro (escribir)</option>
+                    </select>
+                    {tipoSangreOtro && (
+                      <input
+                        type="text"
+                        value={formData.tipoSangre}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            tipoSangre: e.target.value.toUpperCase(),
+                          })
+                        }
+                        placeholder="Escribe el tipo de sangre"
+                        maxLength={20}
+                        autoFocus
+                        className="mt-1.5 h-8 w-full border border-[#BFC9D4] rounded-md px-3 text-[11px] focus:ring-2 focus:ring-[#244563]/20 focus:border-[#244563] transition-colors focus:outline-none bg-[#FFFFFF] text-[#374151]"
+                      />
+                    )}
+                  </div>
                   <div className="flex items-center pt-6">
                     <input
                       type="checkbox"
@@ -1118,7 +1181,7 @@ export default function Estudiantes() {
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[10px] font-semibold text-[#4B5563] uppercase tracking-wider mb-1">
-                      Cédula del Representante
+                      Cédula/Código
                     </label>
                     <div className="relative">
                       <FaIdCard className="absolute left-3 top-1/2 transform -translate-y-1/2 text-[#9CA3AF] text-[10px]" />
@@ -1139,7 +1202,7 @@ export default function Estudiantes() {
                   </div>
                   <div className="md:col-span-2">
                     <label className="block text-[10px] font-semibold text-[#4B5563] uppercase tracking-wider mb-1">
-                      Nombre Completo del Representante
+                      Apellidos Nombres
                     </label>
                     <input
                       type="text"
