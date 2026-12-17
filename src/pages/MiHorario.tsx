@@ -110,8 +110,8 @@ export default function MiHorario() {
     isOpen: false,
     title: "",
     message: "",
-    onConfirm: () => {},
-    onCancel: () => {},
+    onConfirm: () => { },
+    onCancel: () => { },
   });
 
   const gradosFiltrados = useMemo(() => {
@@ -468,8 +468,7 @@ export default function MiHorario() {
     const horas = horasDe(asignacion);
     const confirmado = await confirmar(
       "Quitar materia",
-      `¿Quitar "${nombre}" de tu horario en este grado?${
-        horas > 0 ? `\n\nSe liberarán sus ${horas} hora(s) semanales.` : ""
+      `¿Quitar "${nombre}" de tu horario en este grado?${horas > 0 ? `\n\nSe liberarán sus ${horas} hora(s) semanales.` : ""
       }\n\nPodrás volver a agregarla después si lo necesitas.`,
       { confirmText: "Sí, quitar", icon: FaTrash },
     );
@@ -542,10 +541,10 @@ export default function MiHorario() {
     if (bloqueDia?.horas.includes(hora)) return;
     const nuevoHorario = bloqueDia
       ? horarioActual.map((b) =>
-          b.dia === dia
-            ? { ...b, horas: [...b.horas, hora].sort((x, y) => x - y) }
-            : b,
-        )
+        b.dia === dia
+          ? { ...b, horas: [...b.horas, hora].sort((x, y) => x - y) }
+          : b,
+      )
       : [...horarioActual, { dia, horas: [hora] }].sort((x, y) => x.dia - y.dia);
     await guardarHorario(asignacion.id, nuevoHorario, "No se pudo asignar la hora.");
   };
@@ -654,7 +653,7 @@ export default function MiHorario() {
   const renderCelda = (dia: (typeof DIAS_SEMANA)[number], hora: number) => {
     const estado = getEstadoCelda(dia.id, hora);
     const base =
-      "h-14 w-full rounded-md border transition-colors text-[10px] font-bold flex flex-col items-center justify-center p-1 leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40";
+      "h-14 w-full min-w-0 rounded-md border transition-colors text-[10px] font-bold flex flex-col items-center justify-center p-1 leading-tight break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40";
     const etiqueta = `${dia.nombreLargo} ${hora}ª hora`;
     if (estado.tipo === "mia") {
       return (
@@ -855,7 +854,7 @@ export default function MiHorario() {
   };
 
   return (
-    <Layout>
+    <Layout railMinimizado anchoCompleto>
       <div className="space-y-3">
         {propias.error || delGrado.error ? (
           <div
@@ -907,11 +906,10 @@ export default function MiHorario() {
                       setSelectedGradoId(grado.id);
                       setCeldaSeleccionada(null);
                     }}
-                    className={`h-8 px-2.5 rounded-md text-[11px] font-semibold transition-colors border flex items-center gap-2 ${
-                      activo
+                    className={`h-8 px-2.5 rounded-md text-[11px] font-semibold transition-colors border flex items-center gap-2 ${activo
                         ? "bg-[#244563] text-white border-[#244563]"
                         : "bg-[#FFFFFF] text-[#4B5563] border-[#D8DEE6] hover:border-[#C96522]"
-                    } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
+                      } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
                   >
                     <span>
                       {grado.nombre} - {grado.paralelo}
@@ -923,11 +921,10 @@ export default function MiHorario() {
                     )}
                     {horasGrado > 0 && (
                       <span
-                        className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
-                          activo
+                        className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${activo
                             ? "bg-[#FFFFFF] text-[#244563]"
                             : "bg-[#EAF0F6] text-[#1B354D]"
-                        }`}
+                          }`}
                       >
                         {horasGrado}h
                       </span>
@@ -940,9 +937,9 @@ export default function MiHorario() {
         )}
 
         {gradoEfectivoId && (
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)]">
             {/* ============ COLUMNA IZQUIERDA: MATERIAS ============ */}
-            <div className="space-y-3 lg:col-span-1">
+            <div className="space-y-3">
               {/* Mis materias en este grado */}
               <div className="rounded-lg border border-[#C8D6E5] bg-white p-3 shadow-[0_3px_12px_-8px_rgba(15,23,42,0.18)]">
                 <div className="mb-2 flex items-center justify-between gap-2">
@@ -1100,7 +1097,7 @@ export default function MiHorario() {
             </div>
 
             {/* ============ COLUMNA DERECHA: HORARIO SEMANAL ============ */}
-            <div className="lg:col-span-2">
+            <div className="min-w-0">
               <div className="overflow-hidden rounded-lg border border-[#C8D6E5] bg-white shadow-[0_3px_12px_-8px_rgba(15,23,42,0.18)]">
                 <div className="border-b border-[#D8DEE6] bg-[#ECEFF3] px-3 py-2">
                   <h3 className="flex items-center gap-1.5 text-[11px] font-semibold text-[#273444]">
@@ -1129,8 +1126,10 @@ export default function MiHorario() {
                   </div>
                 </div>
 
+                {/* En PC la grilla cabe completa; en pantallas pequeñas
+                    se permite deslizar horizontalmente. */}
                 <div className="overflow-x-auto p-3">
-                  <div className="grid min-w-max grid-cols-[40px_repeat(5,minmax(92px,1fr))] gap-1.5">
+                  <div className="grid min-w-130 grid-cols-[28px_repeat(5,minmax(0,1fr))] gap-1.5">
                     {/* Encabezado */}
                     <div />
                     {DIAS_SEMANA.map((d) => (

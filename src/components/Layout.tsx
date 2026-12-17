@@ -36,6 +36,12 @@ interface LayoutProps {
   backTo?: string;
   action?: ReactNode;
   showFooter?: boolean;
+  /** Abre la página con el menú lateral minimizado (solo íconos), sin
+   *  cambiar la preferencia guardada del usuario. Útil en pantallas anchas
+   *  como Mi Horario. */
+  railMinimizado?: boolean;
+  /** Quita el ancho máximo del contenido para aprovechar toda la pantalla. */
+  anchoCompleto?: boolean;
 }
 
 const RAIL_KEY = "eduX_rail_open";
@@ -145,6 +151,8 @@ export default function Layout({
   showBack = false,
   backTo = "/",
   action,
+  railMinimizado = false,
+  anchoCompleto = false,
 }: LayoutProps) {
   const { user, userData, logout } = useAuth();
   const navigate = useNavigate();
@@ -155,6 +163,7 @@ export default function Layout({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [railOpen, setRailOpen] = useState<boolean>(() => {
+    if (railMinimizado) return false;
     try {
       return localStorage.getItem(RAIL_KEY) === "1";
     } catch {
@@ -183,10 +192,14 @@ export default function Layout({
   const toggleRail = () => {
     setRailOpen((v) => {
       const next = !v;
-      try {
-        localStorage.setItem(RAIL_KEY, next ? "1" : "0");
-      } catch {
-        /* sin almacenamiento */
+      // En páginas que fuerzan el menú minimizado, abrirlo es temporal y no
+      // cambia la preferencia guardada para el resto de páginas.
+      if (!railMinimizado) {
+        try {
+          localStorage.setItem(RAIL_KEY, next ? "1" : "0");
+        } catch {
+          /* sin almacenamiento */
+        }
       }
       return next;
     });
@@ -485,7 +498,9 @@ export default function Layout({
           )}
         </header>
         <div className="flex-1 flex flex-col">
-          <main className="grow max-w-7xl mx-auto w-full px-4 sm:px-6 py-5">
+          <main
+            className={`grow ${anchoCompleto ? "" : "max-w-7xl"} mx-auto w-full px-4 sm:px-6 py-5`}
+          >
             {mostrarBarraNavegacion && (
               <div className="mb-5 flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
                 <div className="flex items-center gap-3">
@@ -525,7 +540,9 @@ export default function Layout({
 
       {/* ==================== CONTENIDO (PC) ==================== */}
       <div className="hidden lg:flex flex-1 min-w-0 flex-col">
-        <main className="grow max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-6">
+        <main
+          className={`grow ${anchoCompleto ? "" : "max-w-7xl"} mx-auto w-full px-4 sm:px-6 lg:px-8 py-6`}
+        >
           {mostrarBarraNavegacion && (
             <div className="mb-6 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
               <div className="flex items-center gap-4">
