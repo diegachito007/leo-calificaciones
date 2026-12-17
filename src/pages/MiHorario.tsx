@@ -25,6 +25,7 @@ import {
   FaSpinner,
   FaExclamationTriangle,
   FaBook,
+  FaBookOpen,
   FaCheckCircle,
   FaTrash,
   FaPlus,
@@ -33,7 +34,9 @@ import {
   FaInfoCircle,
   FaQuestionCircle,
   FaClock,
+  FaLock,
 } from "react-icons/fa";
+
 // ==================== CONFIGURACIÓN DE HORARIO ====================
 const DIAS_SEMANA = [
   { id: 1, nombre: "Lun", nombreLargo: "Lunes" },
@@ -44,16 +47,24 @@ const DIAS_SEMANA = [
 ];
 const HORAS_DIA = 7; // 1..7
 const RECREO_DESPUES_DE_HORA = 4; // el recreo va entre la 4ta y 5ta hora
-// ✅ Filas del grid: horas 1-7 + una fila RECREO (no asignable) entre 4 y 5
+// Filas del horario: horas 1-7 + una fila RECREO (no asignable) entre 4 y 5
 const FILAS_HORARIO: ({ tipo: "hora"; hora: number } | { tipo: "recreo" })[] =
   [];
 for (let h = 1; h <= HORAS_DIA; h++) {
   FILAS_HORARIO.push({ tipo: "hora", hora: h });
   if (h === RECREO_DESPUES_DE_HORA) FILAS_HORARIO.push({ tipo: "recreo" });
 }
+
 interface BloqueHorario {
-  dia: number; // 1..6
-  horas: number[]; // 1..N
+  dia: number; // 1..5
+  horas: number[]; // 1..7
+}
+interface Asignatura {
+  id?: string;
+  docenteId: string;
+  gradoId: string;
+  destrezaId: string;
+  horario?: BloqueHorario[];
 }
 interface Toast {
   id: string;
@@ -72,11 +83,28 @@ interface ConfirmModalState {
   onConfirm: () => void;
   onCancel: () => void;
 }
+
+// ✅ Estado de cada celda del horario semanal
+type EstadoCelda =
+  | { tipo: "libre" }
+  | { tipo: "mia"; asignacion: Asignatura; nombreMateria: string }
+  | { tipo: "otro_docente"; nombreMateria: string; nombreDocente: string }
+  | { tipo: "mio_otro_grado"; nombreMateria: string; etiquetaGrado: string };
+
+const claveCelda = (dia: number, hora: number) => `${dia}-${hora}`;
+const horasDe = (a: Asignatura) =>
+  (a.horario || []).reduce((s, b) => s + b.horas.length, 0);
+
 export default function MiHorario() {
   const { user, userData } = useAuth();
-  const { grados, destrezas, ambitos, anioActivo, ready } = useData();
+  const { grados, destrezas, ambitos, anioActivo, nombresDocentes, ready } =
+    useData();
   const [saving, setSaving] = useState(false);
   const [selectedGradoId, setSelectedGradoId] = useState<string>("");
+  const [celdaSeleccionada, setCeldaSeleccionada] = useState<{
+    dia: number;
+    hora: number;
+  } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState>({
     isOpen: false,
@@ -85,6 +113,7 @@ export default function MiHorario() {
     onConfirm: () => {},
     onCancel: () => {},
   });
+
   const gradosFiltrados = useMemo(() => {
     if (userData?.role === "docente") {
       const asignados = new Set(userData.gradosAsignados || []);
@@ -95,6 +124,8 @@ export default function MiHorario() {
   const gradoEfectivoId = gradosFiltrados.some((g) => g.id === selectedGradoId)
     ? selectedGradoId
     : gradosFiltrados[0]?.id || "";
+
+  // ==================== DATOS (caché compartida con el panel) ====================
   const acceso = claveAccesoEstudiantes(user?.uid, userData);
   const propias = useHorarioPanel(
     acceso,
@@ -108,8 +139,8 @@ export default function MiHorario() {
     "grado",
     gradoEfectivoId,
   );
-  const asignaturas = propias.items;
-  const asignaturasGradoCache = delGrado.items;
+  const asignaturas = propias.items as Asignatura[]; // mías, en TODOS los grados
+  const asignaturasGrado = delGrado.items as Asignatura[]; // del grado, de TODOS los docentes
   const puedeEditar =
     propias.listo &&
     delGrado.listo &&
@@ -118,21 +149,26 @@ export default function MiHorario() {
   const leerPropias = () =>
     leerHorario(
       claveHorario(acceso, anioActivo?.id || "", "propias", user?.uid || ""),
-    );
+    ).items as Asignatura[];
   const leerDelGrado = () =>
     leerHorario(
       claveHorario(acceso, anioActivo?.id || "", "grado", gradoEfectivoId),
-    );
+    ).items as Asignatura[];
   const datosVigentes = () => {
-    const a = leerPropias();
-    const g = leerDelGrado();
+    const a = leerHorario(
+      claveHorario(acceso, anioActivo?.id || "", "propias", user?.uid || ""),
+    );
+    const g = leerHorario(
+      claveHorario(acceso, anioActivo?.id || "", "grado", gradoEfectivoId),
+    );
     return a.listo && g.listo && !a.desdeCache && !g.desdeCache;
   };
+
+  // ==================== TOASTS Y CONFIRMACIÓN ====================
   const mostrarToast = useCallback(
     (type: Toast["type"], title: string, message?: string, duration = 4000) => {
       const id = `toast-${Date.now()}-${Math.random()}`;
-      const toast: Toast = { id, type, title, message };
-      setToasts((prev) => [...prev, toast]);
+      setToasts((prev) => [...prev, { id, type, title, message }]);
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
       }, duration);
@@ -152,8 +188,8 @@ export default function MiHorario() {
         confirmColor?: string;
         icon?: React.ComponentType<{ className?: string }>;
       },
-    ): Promise<boolean> => {
-      return new Promise((resolve) => {
+    ): Promise<boolean> =>
+      new Promise((resolve) => {
         setConfirmModal({
           isOpen: true,
           title,
@@ -172,15 +208,25 @@ export default function MiHorario() {
             resolve(false);
           },
         });
-      });
-    },
+      }),
     [],
   );
-  // ✅ HELPERS ====================
-  const getAmbitoNombre = (ambitoId: string): string => {
-    const ambito = ambitos.find((a) => a.id === ambitoId);
-    return ambito?.nombre || "Sin ámbito";
-  };
+
+  // ==================== HELPERS ====================
+  const nombreMateria = useCallback(
+    (destrezaId: string) =>
+      destrezas.find((d) => d.id === destrezaId)?.nombre || "Materia",
+    [destrezas],
+  );
+  const etiquetaGrado = useCallback(
+    (gradoId: string) => {
+      const g = grados.find((x) => x.id === gradoId);
+      return g ? `${g.nombre} - ${g.paralelo}` : "otro grado";
+    },
+    [grados],
+  );
+  const getAmbitoNombre = (ambitoId: string): string =>
+    ambitos.find((a) => a.id === ambitoId)?.nombre || "Sin ámbito";
   const esGradoInicial = (gradoNombre: string): boolean => {
     const n = gradoNombre.toLowerCase();
     return (
@@ -189,7 +235,51 @@ export default function MiHorario() {
       n.includes("preparatoria")
     );
   };
-  // ✅ OPTIMIZACIÓN: useMemo para evitar recálculos en cada render
+
+  // ==================== MAPAS DE OCUPACIÓN ====================
+  // ✅ Bloques ocupados por MÍ en TODOS los grados (para no dictar dos clases a la vez)
+  const ocupacionDocente = useMemo(() => {
+    const mapa = new Map<
+      string,
+      { asignacionId?: string; gradoId: string; destrezaId: string }
+    >();
+    asignaturas.forEach((a) => {
+      (a.horario || []).forEach((b) =>
+        b.horas.forEach((hora) =>
+          mapa.set(claveCelda(b.dia, hora), {
+            asignacionId: a.id,
+            gradoId: a.gradoId,
+            destrezaId: a.destrezaId,
+          }),
+        ),
+      );
+    });
+    return mapa;
+  }, [asignaturas]);
+
+  // ✅ Bloques ocupados en el GRADO actual por OTROS docentes
+  const ocupacionGrado = useMemo(() => {
+    const mapa = new Map<string, { docenteId: string; destrezaId: string }>();
+    asignaturasGrado.forEach((a) => {
+      if (a.docenteId === user?.uid) return;
+      (a.horario || []).forEach((b) =>
+        b.horas.forEach((hora) =>
+          mapa.set(claveCelda(b.dia, hora), {
+            docenteId: a.docenteId,
+            destrezaId: a.destrezaId,
+          }),
+        ),
+      );
+    });
+    return mapa;
+  }, [asignaturasGrado, user?.uid]);
+
+  // ==================== MATERIAS ====================
+  const misMaterias = useMemo(
+    () => asignaturas.filter((a) => a.gradoId === gradoEfectivoId),
+    [asignaturas, gradoEfectivoId],
+  );
+
   const destrezasDelGrado = useMemo(() => {
     if (!gradoEfectivoId) return [];
     const ambitosDelGrado = new Set(
@@ -198,14 +288,14 @@ export default function MiHorario() {
     return destrezas.filter((d) => ambitosDelGrado.has(d.ambitoId));
   }, [gradoEfectivoId, ambitos, destrezas]);
 
-  const asignaturasDelGrado = useMemo(() => {
-    return asignaturas.filter((a) => a.gradoId === gradoEfectivoId);
-  }, [asignaturas, gradoEfectivoId]);
-
+  // ✅ Disponibles = las que NADIE tiene todavía en este grado
   const destrezasDisponibles = useMemo(() => {
-    const asignadasIds = new Set(asignaturasDelGrado.map((a) => a.destrezaId));
-    return destrezasDelGrado.filter((d) => !asignadasIds.has(d.id));
-  }, [destrezasDelGrado, asignaturasDelGrado]);
+    const tomadas = new Set([
+      ...misMaterias.map((a) => a.destrezaId),
+      ...asignaturasGrado.map((a) => a.destrezaId),
+    ]);
+    return destrezasDelGrado.filter((d) => !tomadas.has(d.id));
+  }, [destrezasDelGrado, misMaterias, asignaturasGrado]);
 
   const destrezasPorAmbito = useMemo(() => {
     const grupos: Record<string, { ambito: Ambito; destrezas: Destreza[] }> =
@@ -213,58 +303,58 @@ export default function MiHorario() {
     destrezasDisponibles.forEach((destreza) => {
       const ambito = ambitos.find((a) => a.id === destreza.ambitoId);
       if (!ambito) return;
-      if (!grupos[ambito.id]) {
-        grupos[ambito.id] = { ambito, destrezas: [] };
-      }
+      if (!grupos[ambito.id]) grupos[ambito.id] = { ambito, destrezas: [] };
       grupos[ambito.id].destrezas.push(destreza);
     });
     return Object.values(grupos);
   }, [destrezasDisponibles, ambitos]);
-  // ✅ DISPONIBILIDAD DE DESTREZA: otro docente ya la tiene en este grado
-  const verificarDisponibilidad = (destrezaId: string): boolean => {
-    const asignacionPropia = leerPropias().items.find(
-      (a) => a.gradoId === gradoEfectivoId && a.destrezaId === destrezaId,
+
+  // Horas en este grado y carga total en todos mis grados
+  const horasEnGrado = misMaterias.reduce((acc, a) => acc + horasDe(a), 0);
+  const cargaTotal = asignaturas.reduce((acc, a) => acc + horasDe(a), 0);
+
+  // ==================== ESTADO DE CADA CELDA ====================
+  const getEstadoCelda = (dia: number, hora: number): EstadoCelda => {
+    const clave = claveCelda(dia, hora);
+    const mia = misMaterias.find((a) =>
+      (a.horario || []).some((b) => b.dia === dia && b.horas.includes(hora)),
     );
-    if (asignacionPropia) return true;
-    const ocupadaPorOtro = leerDelGrado().items.some(
+    if (mia)
+      return {
+        tipo: "mia",
+        asignacion: mia,
+        nombreMateria: nombreMateria(mia.destrezaId),
+      };
+    const delOtro = ocupacionGrado.get(clave);
+    if (delOtro)
+      return {
+        tipo: "otro_docente",
+        nombreMateria: nombreMateria(delOtro.destrezaId),
+        nombreDocente: nombresDocentes[delOtro.docenteId] || "otro docente",
+      };
+    const miaOtroGrado = ocupacionDocente.get(clave);
+    if (miaOtroGrado && miaOtroGrado.gradoId !== gradoEfectivoId)
+      return {
+        tipo: "mio_otro_grado",
+        nombreMateria: nombreMateria(miaOtroGrado.destrezaId),
+        etiquetaGrado: etiquetaGrado(miaOtroGrado.gradoId),
+      };
+    return { tipo: "libre" };
+  };
+
+  // ==================== ACCIONES ====================
+  const verificarDisponibilidad = (destrezaId: string): boolean => {
+    if (
+      leerPropias().some(
+        (a) => a.gradoId === gradoEfectivoId && a.destrezaId === destrezaId,
+      )
+    )
+      return true;
+    return !leerDelGrado().some(
       (a) => a.destrezaId === destrezaId && a.docenteId !== user?.uid,
     );
-    return !ocupadaPorOtro;
   };
-  // ✅ CONFLICTO DE HORARIO: busca si OTRO docente ya tiene ocupado el mismo día+hora
-  // en este grado. Devuelve { conflict, nombreMateria } o null.
-  const detectarConflictoHorario = (
-    dia: number,
-    hora: number,
-    excluirAsignacionId?: string,
-  ): {
-    conflict: boolean;
-    materiaNombre: string;
-    docenteNombre: string;
-  } | null => {
-    for (const a of asignaturasGradoCache) {
-      if (a.id === excluirAsignacionId) continue;
-      if (a.docenteId === user?.uid) continue;
-      const ocupa = (a.horario || []).some(
-        (b) => b.dia === dia && b.horas.includes(hora),
-      );
-      if (ocupa) {
-        const d = destrezas.find((x) => x.id === a.destrezaId);
-        return {
-          conflict: true,
-          materiaNombre: d?.nombre || "materia",
-          docenteNombre: "otro docente",
-        };
-      }
-    }
-    return null;
-  };
-  // ✅ Total de horas semanales del docente en este grado
-  const horasSemanalesTotales = asignaturasDelGrado.reduce((acc, a) => {
-    const h = (a.horario || []).reduce((s, b) => s + b.horas.length, 0);
-    return acc + h;
-  }, 0);
-  // ==================== ACCIONES ====================
+
   const asignarMateria = async (destrezaId: string) => {
     if (
       !puedeEditar ||
@@ -274,32 +364,30 @@ export default function MiHorario() {
       !gradoEfectivoId
     )
       return;
+    if (!verificarDisponibilidad(destrezaId)) {
+      mostrarToast(
+        "warning",
+        "Materia no disponible",
+        "Esta materia ya está asignada a otro docente en este grado.",
+      );
+      return;
+    }
     setSaving(true);
     try {
-      const disponible = verificarDisponibilidad(destrezaId);
-      if (!disponible) {
-        mostrarToast(
-          "warning",
-          "Materia no disponible",
-          "Esta materia ya está asignada a otro docente en este grado.",
-        );
-        setSaving(false);
-        return;
-      }
-      const destreza = destrezas.find((d) => d.id === destrezaId);
       await addDoc(collection(db, "asignaturasDocente"), {
         docenteId: user.uid,
         gradoId: gradoEfectivoId,
         destrezaId,
         anioLectivoId: anioActivo.id,
         activo: true,
-        horario: [], // vacío: el docente define el horario después
-        createdAt: new Date(),
+        horario: [], // el docente elige las horas en el horario semanal
+        createdAt: serverTimestamp(),
       });
       mostrarToast(
         "success",
-        "Materia asignada",
-        `"${destreza?.nombre || "Materia"}" se agregó a tu horario. Configura los días y horas.`,
+        "Materia agregada",
+        `"${nombreMateria(destrezaId)}" se agregó. Ahora haz clic en las celdas libres del horario para darle sus horas.`,
+        5000,
       );
     } catch (error) {
       console.error("Error asignando materia:", error);
@@ -312,6 +400,7 @@ export default function MiHorario() {
       setSaving(false);
     }
   };
+
   const asignarTodasDelAmbito = async (ambitoId: string) => {
     if (
       !puedeEditar ||
@@ -321,71 +410,45 @@ export default function MiHorario() {
       !gradoEfectivoId
     )
       return;
-
     const grupo = destrezasPorAmbito.find((g) => g.ambito.id === ambitoId);
     if (!grupo) return;
-
-    const totalDestrezas = grupo.destrezas.length;
     const confirmado = await confirmar(
       `Asignar destrezas de "${grupo.ambito.nombre}"`,
-      `¿Asignar las ${totalDestrezas} destreza(s) de este ámbito a tu horario en este grado? Las destrezas ya asignadas a otro docente se omitirán.`,
+      `¿Asignar las ${grupo.destrezas.length} destreza(s) de este ámbito a tu horario en este grado? Las destrezas ya asignadas a otro docente se omitirán.`,
       {
         confirmText: "Sí, asignar",
-        cancelText: "Cancelar",
-        confirmColor: "bg-purple-600 hover:bg-purple-700",
+        confirmColor: "bg-[#244563] hover:bg-[#1B354D]",
         icon: FaPlus,
       },
     );
-
     if (!confirmado || !datosVigentes()) return;
-
     setSaving(true);
     try {
-      const batch = writeBatch(db); // ✅ UNA SOLA OPERACIÓN PARA TODAS
+      const batch = writeBatch(db);
       let asignadas = 0;
       let omitidas = 0;
-
       for (const destreza of grupo.destrezas) {
-        // Verificación de seguridad antes de agregar al batch
-        if (
-          leerPropias().items.some(
-            (a) =>
-              a.gradoId === gradoEfectivoId && a.destrezaId === destreza.id,
-          )
-        ) {
+        const yaMia = leerPropias().some(
+          (a) => a.gradoId === gradoEfectivoId && a.destrezaId === destreza.id,
+        );
+        if (yaMia || !verificarDisponibilidad(destreza.id)) {
           omitidas++;
           continue;
         }
-
-        const disponible = verificarDisponibilidad(destreza.id);
-        if (!disponible) {
-          omitidas++;
-          continue;
-        }
-
-        // ✅ Usamos batch.set en lugar de addDoc para hacerlo atómico
-        const nuevaRef = doc(collection(db, "asignaturasDocente"));
-        batch.set(nuevaRef, {
+        batch.set(doc(collection(db, "asignaturasDocente")), {
           docenteId: user.uid,
           gradoId: gradoEfectivoId,
           destrezaId: destreza.id,
           anioLectivoId: anioActivo.id,
           activo: true,
           horario: [],
-          createdAt: serverTimestamp(), // ✅ Mejor práctica que new Date()
+          createdAt: serverTimestamp(),
         });
         asignadas++;
       }
-
-      if (asignadas > 0) {
-        await batch.commit(); // ✅ Se ejecuta todo en una sola petición a Firestore
-      }
-
+      if (asignadas > 0) await batch.commit();
       let mensaje = `Se asignaron ${asignadas} destreza(s) correctamente.`;
-      if (omitidas > 0) {
-        mensaje += ` ${omitidas} omitida(s) (ya estaban asignadas).`;
-      }
-
+      if (omitidas > 0) mensaje += ` ${omitidas} omitida(s) (ya estaban asignadas).`;
       mostrarToast("success", "Asignación completada", mensaje, 6000);
     } catch (error) {
       console.error("Error asignando todas las destrezas del ámbito:", error);
@@ -399,31 +462,22 @@ export default function MiHorario() {
     }
   };
 
-  const removerMateria = async (asignacionId: string) => {
-    if (!puedeEditar || saving) return;
-    const asignatura = asignaturas.find((a) => a.id === asignacionId);
-    const destreza = asignatura
-      ? destrezas.find((d) => d.id === asignatura.destrezaId)
-      : null;
+  const removerMateria = async (asignacion: Asignatura) => {
+    if (!puedeEditar || saving || !asignacion.id) return;
+    const nombre = nombreMateria(asignacion.destrezaId);
+    const horas = horasDe(asignacion);
     const confirmado = await confirmar(
-      "Quitar materia del horario",
-      `¿Quitar "${destreza?.nombre || "esta materia"}" de tu horario?\n\nPodrás volver a asignarla después si lo necesitas.`,
-      {
-        confirmText: "Sí, quitar",
-        cancelText: "Cancelar",
-        confirmColor: "bg-[#C93F45] hover:bg-[#AD3038]",
-        icon: FaTrash,
-      },
+      "Quitar materia",
+      `¿Quitar "${nombre}" de tu horario en este grado?${
+        horas > 0 ? `\n\nSe liberarán sus ${horas} hora(s) semanales.` : ""
+      }\n\nPodrás volver a agregarla después si lo necesitas.`,
+      { confirmText: "Sí, quitar", icon: FaTrash },
     );
     if (!confirmado || !datosVigentes()) return;
     setSaving(true);
     try {
-      await deleteDoc(doc(db, "asignaturasDocente", asignacionId));
-      mostrarToast(
-        "success",
-        "Materia removida",
-        `"${destreza?.nombre || "Materia"}" se quitó de tu horario.`,
-      );
+      await deleteDoc(doc(db, "asignaturasDocente", asignacion.id));
+      mostrarToast("success", "Materia removida", `"${nombre}" se quitó.`);
     } catch (error) {
       console.error("Error removiendo materia:", error);
       mostrarToast(
@@ -435,74 +489,108 @@ export default function MiHorario() {
       setSaving(false);
     }
   };
-  // ✅ TOGGLE DE HORA: asigna o quita una hora de una materia
-  // Valida conflictos con otros docentes del mismo grado en tiempo real.
-  const toggleHoraMateria = async (
+
+  const guardarHorario = async (
     asignacionId: string,
+    nuevoHorario: BloqueHorario[],
+    errorMsg: string,
+  ) => {
+    setSaving(true);
+    try {
+      await updateDoc(doc(db, "asignaturasDocente", asignacionId), {
+        horario: nuevoHorario,
+      });
+      setCeldaSeleccionada(null);
+    } catch (error) {
+      console.error(errorMsg, error);
+      mostrarToast("error", "Error", errorMsg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // ✅ Asignar una materia mía a una celda libre (valida conflictos)
+  const handleAsignarHora = async (
+    asignacion: Asignatura,
     dia: number,
     hora: number,
   ) => {
-    if (!puedeEditar || saving || !user?.uid) return;
-    const asignatura = asignaturas.find((a) => a.id === asignacionId);
-    if (!asignatura) return;
-    const horarioActual: BloqueHorario[] = asignatura.horario || [];
-    const bloqueDia = horarioActual.find((b) => b.dia === dia);
-    const yaOcupada = bloqueDia?.horas.includes(hora) || false;
-    // Si estamos QUITANDO una hora: no hay conflicto posible
-    if (yaOcupada) {
-      const nuevoHorario = horarioActual
-        .map((b) => {
-          if (b.dia !== dia) return b;
-          return { ...b, horas: b.horas.filter((h) => h !== hora) };
-        })
-        .filter((b) => b.horas.length > 0);
-      setSaving(true);
-      try {
-        await updateDoc(doc(db, "asignaturasDocente", asignacionId), {
-          horario: nuevoHorario,
-        });
-      } catch (error) {
-        console.error("Error quitando hora:", error);
-        mostrarToast("error", "Error", "No se pudo quitar la hora.");
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
-    // Si estamos AGREGANDO: validar conflicto con otros docentes
-    const conflicto = detectarConflictoHorario(dia, hora, asignacionId);
-    if (conflicto) {
-      const diaNombre =
-        DIAS_SEMANA.find((d) => d.id === dia)?.nombreLargo || "";
+    if (!puedeEditar || saving || !asignacion.id) return;
+    const clave = claveCelda(dia, hora);
+    const ocupadoDocente = ocupacionDocente.get(clave);
+    if (ocupadoDocente && ocupadoDocente.asignacionId !== asignacion.id) {
       mostrarToast(
         "warning",
-        "Conflicto de horario",
-        `El ${diaNombre} en la ${hora}ª hora, otro docente ya está asignado en este grado con "${conflicto.materiaNombre}".`,
+        "Ya tienes clase en ese bloque",
+        `Dictas "${nombreMateria(ocupadoDocente.destrezaId)}" en ${etiquetaGrado(ocupadoDocente.gradoId)} a esa hora.`,
         5000,
       );
       return;
     }
+    const ocupadoGrado = ocupacionGrado.get(clave);
+    if (ocupadoGrado) {
+      mostrarToast(
+        "warning",
+        "Bloque ocupado",
+        `Este grado ya tiene "${nombreMateria(ocupadoGrado.destrezaId)}" con ${nombresDocentes[ocupadoGrado.docenteId] || "otro docente"} a esa hora.`,
+        5000,
+      );
+      return;
+    }
+    const horarioActual = asignacion.horario || [];
+    const bloqueDia = horarioActual.find((b) => b.dia === dia);
+    if (bloqueDia?.horas.includes(hora)) return;
     const nuevoHorario = bloqueDia
       ? horarioActual.map((b) =>
           b.dia === dia
             ? { ...b, horas: [...b.horas, hora].sort((x, y) => x - y) }
             : b,
         )
-      : [...horarioActual, { dia, horas: [hora] }].sort(
-          (x, y) => x.dia - y.dia,
-        );
-    setSaving(true);
-    try {
-      await updateDoc(doc(db, "asignaturasDocente", asignacionId), {
-        horario: nuevoHorario,
-      });
-    } catch (error) {
-      console.error("Error asignando hora:", error);
-      mostrarToast("error", "Error", "No se pudo asignar la hora.");
-    } finally {
-      setSaving(false);
-    }
+      : [...horarioActual, { dia, horas: [hora] }].sort((x, y) => x.dia - y.dia);
+    await guardarHorario(asignacion.id, nuevoHorario, "No se pudo asignar la hora.");
   };
+
+  // ✅ Quitar mi materia de una celda
+  const handleQuitarHora = async (
+    asignacion: Asignatura,
+    dia: number,
+    hora: number,
+  ) => {
+    if (!puedeEditar || saving || !asignacion.id) return;
+    const nuevoHorario = (asignacion.horario || [])
+      .map((b) =>
+        b.dia === dia ? { ...b, horas: b.horas.filter((h) => h !== hora) } : b,
+      )
+      .filter((b) => b.horas.length > 0);
+    await guardarHorario(asignacion.id, nuevoHorario, "No se pudo quitar la hora.");
+  };
+
+  // ✅ Clic en una celda: bloqueadas avisan; mías o libres abren el modal
+  const handleClickCelda = (dia: number, hora: number) => {
+    const estado = getEstadoCelda(dia, hora);
+    if (estado.tipo === "mio_otro_grado") {
+      mostrarToast(
+        "warning",
+        "Bloque ocupado",
+        `Dictas "${estado.nombreMateria}" en ${estado.etiquetaGrado} a esa hora.`,
+        5000,
+      );
+      return;
+    }
+    if (estado.tipo === "otro_docente") {
+      mostrarToast(
+        "warning",
+        "Bloque ocupado",
+        `"${estado.nombreMateria}" con ${estado.nombreDocente}.`,
+        5000,
+      );
+      return;
+    }
+    if (!puedeEditar) return;
+    setCeldaSeleccionada({ dia, hora });
+  };
+
+  // ==================== ESTILOS ====================
   const toastConfig = {
     success: {
       bg: "bg-[#EAF0F6] border-[#6687A5]",
@@ -534,6 +622,9 @@ export default function MiHorario() {
     },
   };
   const ConfirmIcon = confirmModal.icon || FaQuestionCircle;
+  const botonPrimario =
+    "min-h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-md text-[10px] font-semibold bg-[#244563] hover:bg-[#1B354D] text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40";
+
   if (!ready) {
     return (
       <Layout>
@@ -553,10 +644,216 @@ export default function MiHorario() {
       </Layout>
     );
   }
+
   const gradoActual = gradosFiltrados.find((g) => g.id === gradoEfectivoId);
   const esInicialOPreparatoria = gradoActual
     ? esGradoInicial(gradoActual.nombre)
     : false;
+
+  // ==================== CELDA DEL HORARIO ====================
+  const renderCelda = (dia: (typeof DIAS_SEMANA)[number], hora: number) => {
+    const estado = getEstadoCelda(dia.id, hora);
+    const base =
+      "h-14 w-full rounded-md border transition-colors text-[10px] font-bold flex flex-col items-center justify-center p-1 leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40";
+    const etiqueta = `${dia.nombreLargo} ${hora}ª hora`;
+    if (estado.tipo === "mia") {
+      return (
+        <button
+          key={hora}
+          onClick={() => handleClickCelda(dia.id, hora)}
+          disabled={saving || !puedeEditar}
+          className={`${base} bg-[#244563] text-white border-[#244563] shadow-sm hover:bg-[#1B354D] disabled:opacity-60`}
+          title={`${etiqueta} · ${estado.nombreMateria} — clic para quitar`}
+        >
+          <span className="line-clamp-2 w-full text-center px-0.5">
+            {estado.nombreMateria}
+          </span>
+        </button>
+      );
+    }
+    if (estado.tipo === "mio_otro_grado") {
+      return (
+        <button
+          key={hora}
+          onClick={() => handleClickCelda(dia.id, hora)}
+          className={`${base} bg-amber-50 text-amber-700 border-amber-200 cursor-not-allowed`}
+          title={`${etiqueta} · Ocupado: ${estado.nombreMateria} en ${estado.etiquetaGrado}`}
+        >
+          <FaLock className="text-[9px] mb-0.5" />
+          <span className="line-clamp-2 w-full text-center px-0.5">
+            {estado.etiquetaGrado}
+          </span>
+        </button>
+      );
+    }
+    if (estado.tipo === "otro_docente") {
+      return (
+        <button
+          key={hora}
+          onClick={() => handleClickCelda(dia.id, hora)}
+          className={`${base} bg-purple-50 text-purple-700 border-purple-200 cursor-not-allowed`}
+          title={`${etiqueta} · ${estado.nombreMateria} — ${estado.nombreDocente}`}
+        >
+          <FaLock className="text-[9px] mb-0.5" />
+          <span className="line-clamp-2 w-full text-center px-0.5">
+            {estado.nombreMateria}
+          </span>
+        </button>
+      );
+    }
+    return (
+      <button
+        key={hora}
+        onClick={() => handleClickCelda(dia.id, hora)}
+        disabled={saving || !puedeEditar}
+        className={`${base} bg-[#ECEFF3] text-[#BFC9D4] border-[#D8DEE6] hover:border-[#244563] hover:bg-[#EAF0F6] hover:text-[#244563] disabled:opacity-50 disabled:cursor-not-allowed`}
+        title={`${etiqueta} · clic para asignar`}
+      >
+        <FaPlus className="text-[12px]" />
+      </button>
+    );
+  };
+
+  // ==================== MODAL DE CELDA ====================
+  const renderModalCelda = () => {
+    if (!celdaSeleccionada) return null;
+    const { dia, hora } = celdaSeleccionada;
+    const estado = getEstadoCelda(dia, hora);
+    const diaInfo = DIAS_SEMANA.find((d) => d.id === dia);
+    const etiquetaBloque = `${diaInfo?.nombreLargo} · ${hora}ª hora`;
+    const cerrar = () => setCeldaSeleccionada(null);
+
+    let contenido: React.ReactNode;
+    if (estado.tipo === "mia") {
+      contenido = (
+        <div className="text-center space-y-3 py-2">
+          <div className="w-12 h-12 bg-[#EAF0F6] text-[#244563] rounded-full flex items-center justify-center mx-auto">
+            <FaBookOpen className="text-lg" />
+          </div>
+          <div>
+            <h4 className="text-sm font-semibold text-[#273444]">
+              {estado.nombreMateria}
+            </h4>
+            <p className="text-[11px] text-[#64748B]">{etiquetaBloque}</p>
+          </div>
+          <div className="flex flex-col gap-2 pt-1">
+            <button
+              onClick={() => handleQuitarHora(estado.asignacion, dia, hora)}
+              disabled={saving}
+              className="min-h-8 w-full rounded-md border border-red-200 bg-red-50 px-4 py-2 text-[11px] font-semibold text-[#C93F45] transition-colors hover:bg-red-100 disabled:opacity-50"
+            >
+              {saving ? "Procesando…" : "Quitar esta materia de la celda"}
+            </button>
+            <button
+              onClick={cerrar}
+              className="min-h-8 w-full rounded-md bg-[#ECEFF3] px-4 py-2 text-[11px] font-semibold text-[#4B5563] transition-colors hover:bg-[#D8DEE6]"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      );
+    } else if (estado.tipo !== "libre") {
+      // Por si la celda se ocupó mientras el modal estaba abierto
+      contenido = (
+        <div className="text-center space-y-3 py-2">
+          <div className="w-12 h-12 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto">
+            <FaExclamationTriangle className="text-lg" />
+          </div>
+          <h4 className="text-sm font-semibold text-[#273444]">
+            Bloque no disponible
+          </h4>
+          <p className="text-[11px] text-[#64748B]">
+            {estado.tipo === "mio_otro_grado"
+              ? `Ya dictas "${estado.nombreMateria}" en ${estado.etiquetaGrado} (${etiquetaBloque}).`
+              : `"${estado.nombreMateria}" ya está asignada a ${estado.nombreDocente} (${etiquetaBloque}).`}
+          </p>
+          <button
+            onClick={cerrar}
+            className="min-h-8 w-full rounded-md bg-[#ECEFF3] px-4 py-2 text-[11px] font-semibold text-[#4B5563] transition-colors hover:bg-[#D8DEE6]"
+          >
+            Entendido
+          </button>
+        </div>
+      );
+    } else {
+      contenido = (
+        <div className="space-y-3">
+          <p className="text-[11px] text-[#64748B] text-center">
+            Selecciona la materia para <strong>{etiquetaBloque}</strong>.
+          </p>
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {misMaterias.map((asignacion) => (
+              <button
+                key={asignacion.id}
+                onClick={() => handleAsignarHora(asignacion, dia, hora)}
+                disabled={saving}
+                className="w-full flex items-center justify-between gap-2 p-2.5 bg-[#ECEFF3] border border-[#D8DEE6] rounded-md hover:border-[#244563] hover:bg-[#EAF0F6] transition-colors text-left disabled:opacity-50"
+              >
+                <span className="min-w-0">
+                  <span className="block truncate text-[11px] font-semibold text-[#273444]">
+                    {nombreMateria(asignacion.destrezaId)}
+                  </span>
+                  <span className="block text-[10px] text-[#64748B]">
+                    {horasDe(asignacion)} h/sem
+                  </span>
+                </span>
+                <FaPlus className="text-[10px] text-[#244563] shrink-0" />
+              </button>
+            ))}
+            {misMaterias.length === 0 && (
+              <p className="text-[11px] text-[#64748B] text-center py-4">
+                No tienes materias en este grado. Agrégalas desde el panel
+                “Agregar materias”.
+              </p>
+            )}
+          </div>
+          <div className="flex justify-end pt-1">
+            <button
+              onClick={cerrar}
+              className="min-h-8 rounded-md bg-[#ECEFF3] px-4 text-[11px] font-semibold text-[#4B5563] transition-colors hover:bg-[#D8DEE6]"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className="fixed inset-0 z-100 flex items-center justify-center bg-[#111827]/40 p-3 backdrop-blur-[2px]"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) cerrar();
+        }}
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-celda-titulo"
+          className="w-full max-w-md overflow-hidden rounded-lg border border-[#D8DEE6] bg-white shadow-[0_20px_50px_-28px_rgba(15,23,42,0.40)]"
+        >
+          <div className="flex items-center justify-between border-b border-[#E4E8EE] px-4 py-3">
+            <h3
+              id="modal-celda-titulo"
+              className="text-sm font-semibold text-[#273444]"
+            >
+              {estado.tipo === "mia" ? "Bloque asignado" : "Asignar materia"}
+            </h3>
+            <button
+              onClick={cerrar}
+              aria-label="Cerrar"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-[#6B7280] hover:bg-[#ECEFF3]"
+            >
+              <FaTimes className="text-sm" />
+            </button>
+          </div>
+          <div className="p-4">{contenido}</div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <Layout>
       <div className="space-y-3">
@@ -582,24 +879,36 @@ export default function MiHorario() {
             Verificando el horario antes de permitir cambios…
           </p>
         ) : null}
+
+        {/* ============ GRADOS + CARGA TOTAL ============ */}
         {gradosFiltrados.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#D8DEE6] bg-[#ECEFF3] px-2.5 py-2">
-            <h3 className="text-[10px] font-semibold text-[#64748B] flex shrink-0 items-center gap-1.5">
-              <FaGraduationCap className="text-[#244563]" />
-              Selecciona un Grado:
-            </h3>
+          <div className="rounded-lg border border-[#D8DEE6] bg-[#ECEFF3] px-2.5 py-2">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-[10px] font-semibold text-[#64748B] flex items-center gap-1.5">
+                <FaGraduationCap className="text-[#244563]" />
+                Mis grados asignados
+              </h3>
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#C8D6E5] bg-white px-2.5 py-0.5 text-[10px] font-bold text-[#244563]">
+                <FaClock className="text-[9px]" />
+                Carga total: {cargaTotal} h/semana
+              </span>
+            </div>
             <div className="flex flex-wrap gap-2">
               {gradosFiltrados.map((grado) => {
-                const countAsignadas = asignaturas.filter(
-                  (a) => a.gradoId === grado.id,
-                ).length;
+                const horasGrado = asignaturas
+                  .filter((a) => a.gradoId === grado.id)
+                  .reduce((s, a) => s + horasDe(a), 0);
                 const esInicial = esGradoInicial(grado.nombre);
+                const activo = gradoEfectivoId === grado.id;
                 return (
                   <button
                     key={grado.id}
-                    onClick={() => setSelectedGradoId(grado.id)}
-                    className={`h-8 px-2.5  rounded-md text-[11px] font-semibold transition-colors border flex items-center gap-2 ${
-                      gradoEfectivoId === grado.id
+                    onClick={() => {
+                      setSelectedGradoId(grado.id);
+                      setCeldaSeleccionada(null);
+                    }}
+                    className={`h-8 px-2.5 rounded-md text-[11px] font-semibold transition-colors border flex items-center gap-2 ${
+                      activo
                         ? "bg-[#244563] text-white border-[#244563]"
                         : "bg-[#FFFFFF] text-[#4B5563] border-[#D8DEE6] hover:border-[#C96522]"
                     } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
@@ -612,15 +921,15 @@ export default function MiHorario() {
                         Inicial
                       </span>
                     )}
-                    {countAsignadas > 0 && (
+                    {horasGrado > 0 && (
                       <span
                         className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
-                          gradoEfectivoId === grado.id
+                          activo
                             ? "bg-[#FFFFFF] text-[#244563]"
                             : "bg-[#EAF0F6] text-[#1B354D]"
                         }`}
                       >
-                        {countAsignadas}
+                        {horasGrado}h
                       </span>
                     )}
                   </button>
@@ -629,310 +938,237 @@ export default function MiHorario() {
             </div>
           </div>
         )}
+
         {gradoEfectivoId && (
-          <div className="bg-[#FFFFFF] rounded-lg shadow-[0_3px_12px_-8px_rgba(15,23,42,0.18)] border border-[#C8D6E5] overflow-hidden">
-            <div className="bg-[#ECEFF3] border-b border-[#D8DEE6] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <FaCheckCircle className="text-[#6B7280] text-xs" />
-                <h3 className="text-[#4B5563] text-[11px] font-semibold">
-                  Mis Materias en {gradoActual?.nombre} -{" "}
-                  {gradoActual?.paralelo}
-                </h3>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="bg-[#ECEFF3] text-[#64748B] border border-[#E4E8EE] px-2 py-0.5 rounded-md text-[10px] font-bold flex items-center gap-1">
-                  <FaClock className="text-[10px]" />
-                  {horasSemanalesTotales}h/sem
-                </span>
-                <span className="bg-[#FFFFFF] text-[#64748B] border border-[#E4E8EE] px-2 py-0.5 rounded-md text-[10px] font-bold">
-                  {asignaturasDelGrado.length} materias
-                </span>
-              </div>
-            </div>
-            <div className="p-3">
-              {asignaturasDelGrado.length === 0 ? (
-                <div className="text-center py-6 text-[#9CA3AF]">
-                  <FaBook className="text-xl mx-auto mb-2" />
-                  <p className="text-[11px]">
-                    Aún no has asignado materias en este grado
-                  </p>
-                  <p className="text-[10px] mt-1">
-                    Selecciona materias desde la lista de abajo
-                  </p>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+            {/* ============ COLUMNA IZQUIERDA: MATERIAS ============ */}
+            <div className="space-y-3 lg:col-span-1">
+              {/* Mis materias en este grado */}
+              <div className="rounded-lg border border-[#C8D6E5] bg-white p-3 shadow-[0_3px_12px_-8px_rgba(15,23,42,0.18)]">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 text-[11px] font-semibold text-[#273444]">
+                    <FaCheckCircle className="text-[#244563]" />
+                    Mis materias asignadas
+                  </h3>
+                  <span className="rounded-md border border-[#E4E8EE] bg-[#ECEFF3] px-2 py-0.5 text-[10px] font-bold text-[#64748B]">
+                    {horasEnGrado}h/sem
+                  </span>
                 </div>
-              ) : (
-                <div className="space-y-3">
-                  {asignaturasDelGrado.map((asignatura) => {
+                <div className="space-y-2">
+                  {misMaterias.map((asignacion) => {
                     const destreza = destrezas.find(
-                      (d) => d.id === asignatura.destrezaId,
+                      (d) => d.id === asignacion.destrezaId,
                     );
-                    if (!destreza) return null;
-                    const ambitoNombre = getAmbitoNombre(destreza.ambitoId);
-                    const horario = asignatura.horario || [];
-                    const horasDeLaMateria = horario.reduce(
-                      (s, b) => s + b.horas.length,
-                      0,
-                    );
+                    const horas = horasDe(asignacion);
                     return (
                       <div
-                        key={asignatura.id}
-                        className="border border-[#C8D6E5] rounded-lg overflow-hidden hover:border-[#6687A5] transition-colors"
+                        key={asignacion.id}
+                        className="flex items-center justify-between gap-2 rounded-md border border-[#C8D6E5] bg-[#EAF0F6] p-2"
                       >
-                        <div className="flex items-center justify-between p-3 bg-[#EAF0F6] border-b border-[#C8D6E5]">
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <p className="font-semibold text-[#273444] text-[11px]">
-                                {destreza.nombre}
-                              </p>
-                              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#C8D6E5] text-[#1B354D] font-bold">
-                                {horasDeLaMateria}h/sem
+                        <div className="min-w-0">
+                          <p className="truncate text-[11px] font-semibold text-[#273444]">
+                            {destreza?.nombre || "Materia"}
+                          </p>
+                          <p className="text-[10px] text-[#1B354D]">
+                            {horas} h/sem
+                            {horas === 0 && (
+                              <span className="ml-1 text-[#C96522]">
+                                · sin horas asignadas
                               </span>
-                            </div>
-                            <p className="text-[10px] text-[#1B354D] font-medium mt-0.5">
-                              {ambitoNombre}
-                            </p>
-                          </div>
-                          <button
-                            onClick={() => removerMateria(asignatura.id || "")}
-                            disabled={saving || !puedeEditar}
-                            className="min-h-8 ml-2 p-2 text-[#C93F45] hover:bg-red-100 rounded transition-colors opacity-70 hover:opacity-100 disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40"
-                            title="Quitar materia del horario"
-                          >
-                            <FaTrash className="text-[10px]" />
-                          </button>
-                        </div>
-                        <div className="p-3 bg-[#FFFFFF] overflow-x-auto">
-                          <div className="min-w-max">
-                            <div className="flex items-stretch gap-1.5">
-                              <div className="flex flex-col gap-1.5 shrink-0 w-14">
-                                <div className="h-6" />
-                                {FILAS_HORARIO.map((fila, i) =>
-                                  fila.tipo === "recreo" ? (
-                                    <div
-                                      key={`rec-${i}`}
-                                      className="h-5 flex items-center justify-center text-[9px] font-bold rounded bg-amber-100 text-amber-700"
-                                    >
-                                      RECREO
-                                    </div>
-                                  ) : (
-                                    <div
-                                      key={`h-${fila.hora}`}
-                                      className="h-8 flex items-center justify-center text-[10px] font-bold text-[#6B7280]"
-                                    >
-                                      {fila.hora}ª
-                                    </div>
-                                  ),
-                                )}
-                              </div>
-                              {DIAS_SEMANA.map((dia) => {
-                                const bloque = horario.find(
-                                  (b) => b.dia === dia.id,
-                                );
-                                return (
-                                  <div
-                                    key={dia.id}
-                                    className="flex flex-col gap-1.5 min-w-14"
-                                  >
-                                    <div className="h-6 flex items-center justify-center text-[10px] font-bold text-[#4B5563] bg-[#ECEFF3] rounded">
-                                      {dia.nombre}
-                                    </div>
-                                    {FILAS_HORARIO.map((fila, i) =>
-                                      fila.tipo === "recreo" ? (
-                                        <div
-                                          key={`rec-${i}`}
-                                          className="h-5 w-full rounded bg-amber-50 border border-amber-100"
-                                          title="Recreo (no asignable)"
-                                        />
-                                      ) : (
-                                        <button
-                                          key={`h-${fila.hora}`}
-                                          onClick={() =>
-                                            toggleHoraMateria(
-                                              asignatura.id || "",
-                                              dia.id,
-                                              fila.hora,
-                                            )
-                                          }
-                                          disabled={saving || !puedeEditar}
-                                          title={
-                                            bloque?.horas.includes(fila.hora)
-                                              ? `${dia.nombreLargo} ${fila.hora}ª hora · clic para quitar`
-                                              : `${dia.nombreLargo} ${fila.hora}ª hora · clic para asignar`
-                                          }
-                                          className={`h-8 w-full rounded text-[10px] font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                                            bloque?.horas.includes(fila.hora)
-                                              ? "bg-[#244563] text-white hover:bg-[#C93F45] shadow-[0_3px_12px_-8px_rgba(15,23,42,0.18)]"
-                                              : "bg-[#ECEFF3] text-[#BFC9D4] hover:bg-[#EAF0F6] hover:text-[#244563] border border-[#D8DEE6]"
-                                          } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
-                                        >
-                                          {bloque?.horas.includes(fila.hora)
-                                            ? "✓"
-                                            : "＋"}
-                                        </button>
-                                      ),
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                          <p className="text-[10px] text-[#6B7280] mt-2 leading-tight">
-                            <FaInfoCircle className="inline text-[9px] mr-1" />
-                            Clic en una celda para asignar/quitar. La fila{" "}
-                            <span className="text-amber-700 font-bold">
-                              RECREO
-                            </span>{" "}
-                            no es asignable.
+                            )}
                           </p>
                         </div>
+                        <button
+                          onClick={() => removerMateria(asignacion)}
+                          disabled={saving || !puedeEditar}
+                          className="min-h-8 shrink-0 rounded p-2 text-[#C93F45] opacity-70 transition-colors hover:bg-red-100 hover:opacity-100 disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40"
+                          title="Quitar materia"
+                        >
+                          <FaTrash className="text-[10px]" />
+                        </button>
                       </div>
                     );
                   })}
+                  {misMaterias.length === 0 && (
+                    <p className="py-4 text-center text-[11px] text-[#9CA3AF]">
+                      Aún no tienes materias en este grado.
+                    </p>
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
-        )}
-        {gradoEfectivoId && (
-          <div className="bg-[#FFFFFF] rounded-lg shadow-[0_3px_12px_-8px_rgba(15,23,42,0.18)] border border-[#D8DEE6] p-3">
-            <h3 className="text-base font-semibold text-[#374151] mb-1">
-              Materias Disponibles
-            </h3>
-            <p className="text-[10px] text-[#6B7280] mb-3">
-              {esInicialOPreparatoria ? (
-                <>
-                  <strong>Modo Inicial/Preparatoria:</strong> Usa el botón
-                  "Asignar todo el ámbito" para asignar rápidamente todas las
-                  destrezas de un ámbito, o asigna individualmente.
-                </>
-              ) : (
-                <>
-                  Haz clic en "Asignar" para agregar una materia a tu horario de{" "}
-                  {gradoActual?.nombre} - {gradoActual?.paralelo}. Luego
-                  configura los días y horas en la tarjeta de la materia.
-                </>
-              )}
-            </p>
-            {destrezasDisponibles.length === 0 ? (
-              <div className="text-center py-8 text-[#9CA3AF]">
-                <FaCheck className="text-xl mx-auto mb-2 text-[#244563]" />
-                <p className="text-[11px] font-medium">
-                  ¡Ya tienes todas las materias asignadas!
-                </p>
-                <p className="text-[10px] mt-1">
-                  No hay más materias disponibles en este grado
-                </p>
               </div>
-            ) : esInicialOPreparatoria ? (
-              <div className="space-y-3">
-                {destrezasPorAmbito.map(
-                  ({ ambito, destrezas: destrezasAmbito }) => (
-                    <div
-                      key={ambito.id}
-                      className="border border-[#D8DEE6] rounded-lg overflow-hidden"
-                    >
-                      <div className="bg-[#ECEFF3] border-b border-[#D8DEE6] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 flex-1 min-w-0">
-                          <FaBook className="text-purple-600 shrink-0" />
-                          <div className="min-w-0">
-                            <h4 className="font-semibold text-[#273444] text-xs truncate">
-                              {ambito.nombre}
-                            </h4>
-                            <p className="text-[10px] text-purple-700">
-                              {destrezasAmbito.length} destreza
-                              {destrezasAmbito.length !== 1 ? "s" : ""}{" "}
-                              disponible
-                              {destrezasAmbito.length !== 1 ? "s" : ""}
-                            </p>
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => asignarTodasDelAmbito(ambito.id)}
-                          disabled={saving || !puedeEditar}
-                          className="min-h-8 ml-3 flex items-center gap-2 px-3  rounded-md text-[10px] font-medium bg-[#244563] hover:bg-[#1B354D] text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40"
-                          title={`Asignar todas las destrezas de ${ambito.nombre}`}
+
+              {/* Agregar materias */}
+              <div className="rounded-lg border border-[#D8DEE6] bg-white p-3 shadow-[0_3px_12px_-8px_rgba(15,23,42,0.18)]">
+                <h3 className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-[#273444]">
+                  <FaPlus className="text-[#244563] text-[10px]" />
+                  Agregar materias
+                </h3>
+                <p className="mb-2 text-[10px] text-[#6B7280]">
+                  {esInicialOPreparatoria
+                    ? "Usa “Asignar todo” para agregar todas las destrezas de un ámbito, o agrégalas una por una."
+                    : "Solo aparecen las materias que ningún docente tiene en este grado."}
+                </p>
+                <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+                  {destrezasDisponibles.length === 0 ? (
+                    <div className="py-6 text-center text-[#9CA3AF]">
+                      <FaCheck className="mx-auto mb-2 text-lg text-[#244563]" />
+                      <p className="text-[11px]">
+                        No hay más materias disponibles en este grado.
+                      </p>
+                    </div>
+                  ) : esInicialOPreparatoria ? (
+                    destrezasPorAmbito.map(
+                      ({ ambito, destrezas: destrezasAmbito }) => (
+                        <div
+                          key={ambito.id}
+                          className="overflow-hidden rounded-md border border-[#D8DEE6]"
                         >
-                          {saving ? (
-                            <FaSpinner className="animate-spin text-[10px]" />
-                          ) : (
-                            <>
-                              <FaPlus className="text-[10px]" />
-                              Asignar todo
-                            </>
-                          )}
-                        </button>
-                      </div>
-                      <div className="p-3 space-y-2">
-                        {destrezasAmbito.map((destreza) => (
-                          <div
-                            key={destreza.id}
-                            className="flex items-center justify-between p-2.5 rounded-lg border border-[#D8DEE6] bg-[#ECEFF3] hover:border-[#C8D6E5] hover:bg-[#EAF0F6] transition-colors"
-                          >
-                            <div className="flex-1 min-w-0">
-                              <p className="font-medium text-[#374151] text-[11px] truncate">
-                                {destreza.nombre}
+                          <div className="flex items-center justify-between gap-2 border-b border-[#D8DEE6] bg-[#ECEFF3] px-2.5 py-1.5">
+                            <div className="min-w-0">
+                              <h4 className="truncate text-[11px] font-semibold text-[#273444]">
+                                {ambito.nombre}
+                              </h4>
+                              <p className="text-[10px] text-purple-700">
+                                {destrezasAmbito.length} disponible
+                                {destrezasAmbito.length !== 1 ? "s" : ""}
                               </p>
                             </div>
                             <button
-                              onClick={() => asignarMateria(destreza.id)}
+                              onClick={() => asignarTodasDelAmbito(ambito.id)}
                               disabled={saving || !puedeEditar}
-                              className="min-h-8 ml-3 flex items-center gap-1.5 px-3  rounded-md text-[10px] font-medium bg-[#244563] hover:bg-[#1B354D] text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40"
+                              className={botonPrimario}
+                              title={`Asignar todas las destrezas de ${ambito.nombre}`}
                             >
                               {saving ? (
                                 <FaSpinner className="animate-spin text-[10px]" />
                               ) : (
                                 <>
-                                  <FaCheck className="text-[10px]" />
-                                  Asignar
+                                  <FaPlus className="text-[9px]" /> Asignar todo
                                 </>
                               )}
                             </button>
                           </div>
-                        ))}
-                      </div>
-                    </div>
-                  ),
-                )}
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {destrezasDisponibles.map((destreza) => {
-                  const ambitoNombre = getAmbitoNombre(destreza.ambitoId);
-                  return (
-                    <div
-                      key={destreza.id}
-                      className="flex items-center justify-between p-3 rounded-lg border border-[#D8DEE6] bg-[#ECEFF3] hover:border-[#C8D6E5] hover:bg-[#EAF0F6] transition-colors"
-                    >
-                      <div className="flex-1 min-w-0">
-                        <p className="font-semibold text-[#374151] text-[11px] truncate">
-                          {destreza.nombre}
-                        </p>
-                        <p className="text-[10px] text-[#64748B] font-medium truncate flex items-center gap-1 mt-0.5">
-                          <FaBook className="text-[10px] text-purple-600" />
-                          {ambitoNombre}
-                        </p>
-                      </div>
-                      <button
-                        onClick={() => asignarMateria(destreza.id)}
-                        disabled={saving || !puedeEditar}
-                        className="min-h-8 ml-3 flex items-center gap-2 px-4  rounded-md text-[11px] font-medium bg-[#244563] hover:bg-[#1B354D] text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40"
+                          <div className="space-y-1.5 p-2">
+                            {destrezasAmbito.map((destreza) => (
+                              <div
+                                key={destreza.id}
+                                className="flex items-center justify-between gap-2 rounded-md border border-[#D8DEE6] bg-[#ECEFF3] p-2"
+                              >
+                                <span className="min-w-0 truncate text-[11px] font-medium text-[#374151]">
+                                  {destreza.nombre}
+                                </span>
+                                <button
+                                  onClick={() => asignarMateria(destreza.id)}
+                                  disabled={saving || !puedeEditar}
+                                  className={botonPrimario}
+                                >
+                                  Agregar
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ),
+                    )
+                  ) : (
+                    destrezasDisponibles.map((destreza) => (
+                      <div
+                        key={destreza.id}
+                        className="flex items-center justify-between gap-2 rounded-md border border-[#D8DEE6] bg-[#ECEFF3] p-2"
                       >
-                        {saving ? (
-                          <FaSpinner className="animate-spin text-[10px]" />
-                        ) : (
-                          <>
-                            <FaCheck className="text-[10px]" />
-                            Asignar
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  );
-                })}
+                        <div className="min-w-0">
+                          <p className="truncate text-[11px] font-semibold text-[#374151]">
+                            {destreza.nombre}
+                          </p>
+                          <p className="flex items-center gap-1 truncate text-[10px] text-[#64748B]">
+                            <FaBook className="text-[9px] text-purple-600" />
+                            {getAmbitoNombre(destreza.ambitoId)}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => asignarMateria(destreza.id)}
+                          disabled={saving || !puedeEditar}
+                          className={botonPrimario}
+                        >
+                          Agregar
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
-            )}
+            </div>
+
+            {/* ============ COLUMNA DERECHA: HORARIO SEMANAL ============ */}
+            <div className="lg:col-span-2">
+              <div className="overflow-hidden rounded-lg border border-[#C8D6E5] bg-white shadow-[0_3px_12px_-8px_rgba(15,23,42,0.18)]">
+                <div className="border-b border-[#D8DEE6] bg-[#ECEFF3] px-3 py-2">
+                  <h3 className="flex items-center gap-1.5 text-[11px] font-semibold text-[#273444]">
+                    <FaBookOpen className="text-[#244563]" />
+                    Mi horario semanal · {gradoActual?.nombre} -{" "}
+                    {gradoActual?.paralelo}
+                  </h3>
+                  <p className="mt-0.5 text-[10px] text-[#64748B]">
+                    Clic en una celda libre para asignar una de tus materias.
+                    Clic en tu materia para quitarla. Las celdas con candado ya
+                    están ocupadas.
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap gap-3 text-[10px] font-semibold">
+                    <span className="flex items-center gap-1 text-[#244563]">
+                      <span className="h-3 w-3 rounded bg-[#244563]" /> Mi
+                      materia
+                    </span>
+                    <span className="flex items-center gap-1 text-amber-700">
+                      <span className="h-3 w-3 rounded border border-amber-300 bg-amber-100" />
+                      Ocupado en otro grado
+                    </span>
+                    <span className="flex items-center gap-1 text-purple-700">
+                      <span className="h-3 w-3 rounded border border-purple-300 bg-purple-100" />
+                      Otro docente
+                    </span>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto p-3">
+                  <div className="grid min-w-max grid-cols-[40px_repeat(5,minmax(92px,1fr))] gap-1.5">
+                    {/* Encabezado */}
+                    <div />
+                    {DIAS_SEMANA.map((d) => (
+                      <div
+                        key={d.id}
+                        className="flex h-6 items-center justify-center rounded bg-[#ECEFF3] text-[10px] font-bold uppercase text-[#4B5563]"
+                      >
+                        {d.nombre}
+                      </div>
+                    ))}
+                    {/* Filas */}
+                    {FILAS_HORARIO.map((fila, i) =>
+                      fila.tipo === "recreo" ? (
+                        <div
+                          key={`rec-${i}`}
+                          className="col-span-6 flex h-5 items-center justify-center rounded border border-amber-100 bg-amber-50 text-[9px] font-bold tracking-widest text-amber-700"
+                          title="Recreo (no asignable)"
+                        >
+                          RECREO
+                        </div>
+                      ) : (
+                        <div key={`h-${fila.hora}`} className="contents">
+                          <div className="flex h-14 items-center justify-center text-[10px] font-bold text-[#6B7280]">
+                            {fila.hora}ª
+                          </div>
+                          {DIAS_SEMANA.map((d) => (
+                            <div key={d.id}>{renderCelda(d, fila.hora)}</div>
+                          ))}
+                        </div>
+                      ),
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         )}
+
         {gradosFiltrados.length === 0 && ready && (
           <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 text-center">
             <FaExclamationTriangle className="text-yellow-600 text-2xl mx-auto mb-3" />
@@ -946,6 +1182,10 @@ export default function MiHorario() {
           </div>
         )}
       </div>
+
+      {renderModalCelda()}
+
+      {/* ============ TOASTS ============ */}
       <div className="fixed top-4 right-4 z-110 space-y-2 pointer-events-none max-w-sm w-full">
         {toasts.map((toast) => {
           const config = toastConfig[toast.type];
@@ -982,8 +1222,10 @@ export default function MiHorario() {
           );
         })}
       </div>
+
+      {/* ============ MODAL DE CONFIRMACIÓN ============ */}
       {confirmModal.isOpen && (
-        <div className="fixed inset-0 bg-[#111827]/40 backdrop-blur-[2px] flex items-center justify-center z-100 p-3 animate-in fade-in duration-200">
+        <div className="fixed inset-0 bg-[#111827]/40 backdrop-blur-[2px] flex items-center justify-center z-110 p-3 animate-in fade-in duration-200">
           <div className="bg-[#FFFFFF] rounded-lg shadow-[0_20px_50px_-28px_rgba(15,23,42,0.40)] max-w-md w-full overflow-hidden animate-in zoom-in-95 duration-200 border border-[#D8DEE6]">
             <div className="bg-[#ECEFF3] px-4 pt-6 pb-4 border-b border-[#D8DEE6]">
               <div className="flex items-start gap-3">
@@ -1003,13 +1245,13 @@ export default function MiHorario() {
             <div className="px-4 py-4 bg-[#ECEFF3] flex gap-3 justify-end">
               <button
                 onClick={confirmModal.onCancel}
-                className="min-h-8 px-4  bg-[#FFFFFF] hover:bg-[#ECEFF3] text-[#4B5563] border border-[#BFC9D4] rounded-md text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40"
+                className="min-h-8 px-4 bg-[#FFFFFF] hover:bg-[#ECEFF3] text-[#4B5563] border border-[#BFC9D4] rounded-md text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40"
               >
                 {confirmModal.cancelText || "Cancelar"}
               </button>
               <button
                 onClick={confirmModal.onConfirm}
-                className={`min-h-8 px-4  ${confirmModal.confirmColor || "bg-[#C93F45] hover:bg-[#AD3038]"} text-white rounded-md text-[11px] font-semibold transition-colors flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
+                className={`min-h-8 px-4 ${confirmModal.confirmColor || "bg-[#C93F45] hover:bg-[#AD3038]"} text-white rounded-md text-[11px] font-semibold transition-colors flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
               >
                 <ConfirmIcon className="text-[10px]" />
                 {confirmModal.confirmText || "Confirmar"}
