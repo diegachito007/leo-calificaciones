@@ -2,10 +2,37 @@ import { useAuth } from '../context/AuthContext';
 import { FcGoogle } from 'react-icons/fc';
 import { useState } from 'react';
 
+// Navegadores internos (WhatsApp, Facebook, Instagram...): Google no permite
+// iniciar sesión dentro de ellos.
+const esNavegadorInterno = () =>
+  /FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|TikTok|; wv\)/i.test(
+    navigator.userAgent,
+  );
+
+const mensajeError = (code: string): string => {
+  switch (code) {
+    case 'auth/popup-blocked':
+      return 'El navegador bloqueó la ventana de Google. Permite las ventanas emergentes para este sitio y vuelve a intentar.';
+    case 'auth/popup-closed-by-user':
+      return 'La ventana de Google se cerró antes de terminar. Vuelve a intentar y no la cierres hasta elegir tu cuenta.';
+    case 'auth/network-request-failed':
+      return 'No hay conexión estable a internet. Revisa tu red y vuelve a intentar.';
+    case 'auth/unauthorized-domain':
+      return 'Este dominio no está autorizado para iniciar sesión. Avisa al administrador.';
+    case 'auth/too-many-requests':
+      return 'Demasiados intentos seguidos. Espera unos minutos y vuelve a intentar.';
+    case 'auth/internal-error':
+      return 'Google no respondió correctamente. Vuelve a intentar en unos segundos.';
+    default:
+      return `Error al iniciar sesión (${code}). Intenta de nuevo.`;
+  }
+};
+
 export default function Login() {
   const { loginWithGoogle } = useAuth();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const enNavegadorInterno = esNavegadorInterno();
 
   const handleLogin = async () => {
     setLoading(true);
@@ -13,8 +40,9 @@ export default function Login() {
     try {
       await loginWithGoogle();
     } catch (err) {
-      setError('Error al iniciar sesión. Intenta de nuevo.');
-      console.error(err);
+      const code = (err as { code?: string })?.code || 'desconocido';
+      setError(mensajeError(code));
+      console.error('Error de inicio de sesión:', code, err);
     } finally {
       setLoading(false);
     }
@@ -132,6 +160,16 @@ export default function Login() {
             </div>
             <div className="flex-1 h-px bg-linear-to-r from-transparent via-slate-200 to-transparent"></div>
           </div>
+
+          {/* Aviso: abierto desde WhatsApp/Facebook */}
+          {enNavegadorInterno && (
+            <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-800 text-sm">
+              Abriste este enlace desde una aplicación (WhatsApp, Facebook…).
+              Google no permite iniciar sesión aquí: toca el menú <strong>⋮</strong>{' '}
+              y elige <strong>“Abrir en Chrome”</strong> o{' '}
+              <strong>“Abrir en el navegador”</strong>.
+            </div>
+          )}
 
           {/* Botón Google */}
           <button

@@ -55,7 +55,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
 
-    const cargarTodo = async () => {
+    // ✅ Hasta 3 intentos (esperando 1 s y 3 s): con una red inestable,
+    // antes un solo fallo dejaba la app sin grados, años ni períodos.
+    const esperas = [1000, 3000];
+    const cargarTodo = async (intento = 0): Promise<void> => {
       try {
         const [
           gradosSnap,
@@ -112,8 +115,17 @@ export function DataProvider({ children }: { children: ReactNode }) {
         setNombresDocentes(nombres);
         setReady(true);
       } catch (error) {
-        console.error("Error cargando datos maestros:", error);
-        if (active) setReady(true);
+        console.error(
+          `Error cargando datos maestros (intento ${intento + 1}):`,
+          error,
+        );
+        if (!active) return;
+        if (intento < esperas.length) {
+          await new Promise((r) => setTimeout(r, esperas[intento]));
+          if (active) return cargarTodo(intento + 1);
+          return;
+        }
+        setReady(true);
       }
     };
 
@@ -129,7 +141,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // Al usar getDocs, la recarga manual implica volver a pedir los datos.
-  // Como este contexto se monta una vez por sesión, recargar la página 
+  // Este contexto se monta una vez por sesión (ver ZonaPrivada en App.tsx); recargar la página 
   // es la forma más segura y limpia de reiniciar todo el estado si fuera necesario.
   const reload = useCallback(async () => {
     window.location.reload();

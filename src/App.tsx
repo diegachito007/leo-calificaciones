@@ -1,4 +1,10 @@
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Navigate,
+  Outlet,
+} from "react-router-dom";
 import { useState, useEffect } from "react";
 import { doc, onSnapshot } from "firebase/firestore";
 import { db } from "./lib/firebase";
@@ -187,6 +193,25 @@ function AdminRoute({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+// ✅ Un solo PrivateRoute (y un solo DataProvider) para todas las páginas
+// protegidas: al navegar ya no se vuelven a cargar los datos maestros ni
+// se vuelve a abrir el listener de mantenimiento.
+function ZonaPrivada() {
+  return (
+    <PrivateRoute>
+      <Outlet />
+    </PrivateRoute>
+  );
+}
+
+function ZonaAdmin() {
+  return (
+    <AdminRoute>
+      <Outlet />
+    </AdminRoute>
+  );
+}
+
 function AppRoutes() {
   const { user } = useAuth();
 
@@ -201,167 +226,39 @@ function AppRoutes() {
       {/* ✅ RUTA DE REPARACIÓN AISLADA (Fuera de PrivateRoute y AdminRoute) */}
       <Route path="/reparar-datos" element={<RepararDatos />} />
 
-      {/* Rutas protegidas */}
-      <Route
-        path="/"
-        element={
-          <PrivateRoute>
-            <Dashboard />
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/anios-lectivos"
-        element={
-          <PrivateRoute>
-            <AniosLectivos />
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/grados"
-        element={
-          <PrivateRoute>
-            <Grados />
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/estudiantes"
-        element={
-          <PrivateRoute>
-            <Estudiantes />
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/ambitos-destrezas"
-        element={
-          <PrivateRoute>
-            <AmbitosDestrezas />
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/mi-horario"
-        element={
-          <PrivateRoute>
-            <MiHorario />
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/calificaciones"
-        element={
-          <PrivateRoute>
-            <Calificaciones />
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/refuerzo-pedagogico"
-        element={
-          <PrivateRoute>
-            <RefuerzoPedagogico />
-          </PrivateRoute>
-        }
-      />
+      {/* Rutas protegidas: comparten una sola sesión de datos */}
+      <Route element={<ZonaPrivada />}>
+        <Route path="/" element={<Dashboard />} />
+        <Route path="/anios-lectivos" element={<AniosLectivos />} />
+        <Route path="/grados" element={<Grados />} />
+        <Route path="/estudiantes" element={<Estudiantes />} />
+        <Route path="/ambitos-destrezas" element={<AmbitosDestrezas />} />
+        <Route path="/mi-horario" element={<MiHorario />} />
+        <Route path="/calificaciones" element={<Calificaciones />} />
+        <Route path="/refuerzo-pedagogico" element={<RefuerzoPedagogico />} />
+        {/* Programa de Participación Estudiantil */}
+        <Route path="/ppe" element={<PPE />} />
+        <Route path="/reporte-asistencias" element={<ReporteAsistencias />} />
+        <Route path="/reporte-notas" element={<ReporteNotas />} />
+        <Route path="/reportes" element={<Reportes />} />
+        <Route path="/notificaciones" element={<Notificaciones />} />
+        {/* Perfil personal */}
+        <Route path="/configuracion" element={<Configuracion />} />
 
-      {/* Nueva ruta: Programa de Participación Estudiantil */}
-      <Route
-        path="/ppe"
-        element={
-          <PrivateRoute>
-            <PPE />
-          </PrivateRoute>
-        }
-      />
-
-      <Route
-        path="/reporte-asistencias"
-        element={
-          <PrivateRoute>
-            <ReporteAsistencias />
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/reporte-notas"
-        element={
-          <PrivateRoute>
-            <ReporteNotas />
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/reportes"
-        element={
-          <PrivateRoute>
-            <Reportes />
-          </PrivateRoute>
-        }
-      />
-
-      <Route
-        path="/notificaciones"
-        element={
-          <PrivateRoute>
-            <Notificaciones />
-          </PrivateRoute>
-        }
-      />
-
-      {/* Perfil personal */}
-      <Route
-        path="/configuracion"
-        element={
-          <PrivateRoute>
-            <Configuracion />
-          </PrivateRoute>
-        }
-      />
-
-      {/* Rutas administrativas: solo super_admin */}
-      <Route
-        path="/configuracion-institucional"
-        element={
-          <PrivateRoute>
-            <AdminRoute>
-              <ConfiguracionInstitucional />
-            </AdminRoute>
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/gestion-usuarios"
-        element={
-          <PrivateRoute>
-            <AdminRoute>
-              <GestionUsuarios />
-            </AdminRoute>
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/gestion-materias"
-        element={
-          <PrivateRoute>
-            <AdminRoute>
-              <GestionMateriasDocentes />
-            </AdminRoute>
-          </PrivateRoute>
-        }
-      />
-      <Route
-        path="/migracion-asistencia"
-        element={
-          <PrivateRoute>
-            <AdminRoute>
-              <MigracionAsistencia />
-            </AdminRoute>
-          </PrivateRoute>
-        }
-      />
+        {/* Rutas administrativas: solo super_admin */}
+        <Route element={<ZonaAdmin />}>
+          <Route
+            path="/configuracion-institucional"
+            element={<ConfiguracionInstitucional />}
+          />
+          <Route path="/gestion-usuarios" element={<GestionUsuarios />} />
+          <Route path="/gestion-materias" element={<GestionMateriasDocentes />} />
+          <Route
+            path="/migracion-asistencia"
+            element={<MigracionAsistencia />}
+          />
+        </Route>
+      </Route>
 
       {/* Pantalla para usuarios pendientes */}
       <Route path="/pending-approval" element={<PendingApproval />} />

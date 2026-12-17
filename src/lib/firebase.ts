@@ -26,8 +26,16 @@ export const db = initializeFirestore(app, {
   localCache: persistentLocalCache({
     tabManager: persistentMultipleTabManager(),
   }),
+  // ✅ Si la red (wifi del colegio, proxy, antivirus) bloquea la conexión en
+  // tiempo real, Firestore cambia solo a "long polling" en vez de quedarse
+  // colgado. En versiones recientes ya viene activo; aquí queda explícito.
+  experimentalAutoDetectLongPolling: true,
 });
 
 // ✅ Auth se mantiene igual
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+// ✅ Siempre pregunta qué cuenta de Google usar. Sin esto, Google entra solo
+// con la última cuenta usada (p. ej. la personal en vez de la institucional)
+// y el usuario termina en "pendiente de aprobación" o con otro perfil.
+googleProvider.setCustomParameters({ prompt: "select_account" });

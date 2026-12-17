@@ -73,9 +73,21 @@ export function AuthProvider({ children }: AuthProviderProps) {
       const isCurrentSession = () =>
         !disposed && currentVersion === sessionVersion;
 
-      const loadProfile = async () => {
+      const limpiarAccesos = () => {
+        configurarAccesoEstudiantes();
+        configurarAccesoPanel();
+        configurarAccesoCalificaciones();
+        configurarAccesoReporteNotas();
+      };
+
+      // ✅ El perfil se ESCUCHA directamente. Si ya está en la caché del
+      // dispositivo, el usuario entra al instante aunque la red esté lenta.
+      // La transacción (que exige conexión al servidor) solo se usa la
+      // primera vez, para crear el perfil de un usuario nuevo.
+      const loadProfile = () => {
         const userRef = doc(db, "usuarios", firebaseUser.uid);
-        let operation = "leer el perfil";
+        let perfilVisto = false; // el documento existió en esta sesión
+        let creando = false; // evita crear el perfil dos veces
 
         profileTimer = setTimeout(() => {
           if (!isCurrentSession()) return;
@@ -85,14 +97,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
           setLoading(false);
         }, 20000);
 
-        try {
-          // La transacción lee del servidor y no sobrescribe perfiles existentes.
-          await runTransaction(db, async (transaction) => {
-            const userSnap = await transaction.get(userRef);
-            if (!isCurrentSession()) throw new Error("Sesión reemplazada");
-
-            if (!userSnap.exists()) {
-              operation = "crear el perfil";
+        const crearPerfilSiNoExiste = async () => {
+          if (creando) return;
+          creando = true;
+          try {
+            await runTransaction(db, async (transaction) => {
+              const userSnap = await transaction.get(userRef);
+              if (!isCurrentSession()) throw new Error("Sesión reemplazada");
+              if (userSnap.exists()) return; // otro dispositivo ya lo creó
               transaction.set(userRef, {
                 uid: firebaseUser.uid,
                 email: firebaseUser.email ?? "",
@@ -105,120 +117,117 @@ export function AuthProvider({ children }: AuthProviderProps) {
                 nombreDocumento: "",
                 createdAt: serverTimestamp(),
               });
-            }
-          });
+            });
+            // El listener recibirá el documento creado y continuará solo.
+          } catch (error: unknown) {
+            if (!isCurrentSession()) return;
+            clearTimeout(profileTimer);
+            setAuthError(
+              "No se pudo crear tu perfil en el servidor. Comprueba tu conexión y reintenta."
+            );
+            console.error("Error al crear el perfil:", {
+              error,
+              path: userRef.path,
+              projectId: db.app.options.projectId,
+            });
+            limpiarAccesos();
+            setUserData(null);
+            setLoading(false);
+          }
+        };
 
-          if (!isCurrentSession()) return;
+        unsubscribeProfile = onSnapshot(
+          userRef,
+          { includeMetadataChanges: true },
+          (snapshot) => {
+            if (!isCurrentSession()) return;
+            // Ignoramos solo los estados con escrituras locales pendientes.
+            if (snapshot.metadata.hasPendingWrites) return;
 
-          operation = "escuchar el perfil";
-          unsubscribeProfile = onSnapshot(
-            userRef,
-            { includeMetadataChanges: true },
-            (snapshot) => {
-              if (!isCurrentSession()) return;
-
-              // ✅ CORRECCIÓN: Permitimos el caché para entrar al instante,
-              // pero ignoramos solo si hay escrituras pendientes locales.
-              if (snapshot.metadata.hasPendingWrites) return;
-
-              clearTimeout(profileTimer);
-              setAuthError(null);
-
-              if (snapshot.exists()) {
-                const data = snapshot.data();
-                if (
-                  ![
-                    "pending",
-                    "active",
-                    "rejected",
-                    "blocked",
-                    "deleted",
-                  ].includes(data.status) ||
-                  !["docente", "super_admin"].includes(data.role)
-                ) {
-                  configurarAccesoEstudiantes();
-                  configurarAccesoPanel();
-                  configurarAccesoCalificaciones();
-                  configurarAccesoReporteNotas();
-                  setUserData(null);
-                  setAuthError(
-                    "El perfil tiene un rol o estado no válido. Contacta al administrador."
-                  );
-                  setLoading(false);
-                  return;
-                }
-
-                configurarAccesoEstudiantes(firebaseUser.uid, data);
-                configurarAccesoPanel(firebaseUser.uid, data);
-                configurarAccesoCalificaciones(firebaseUser.uid, data);
-                configurarAccesoReporteNotas(firebaseUser.uid, data);
-
-                setUserData({
-                  uid: firebaseUser.uid,
-                  email: firebaseUser.email ?? "",
-                  displayName:
-                    data.displayName || firebaseUser.displayName || "Usuario",
-                  photoURL: firebaseUser.photoURL ?? null,
-                  role: data.role || "docente",
-                  status: data.status || "pending",
-                  gradosAsignados: data.gradosAsignados || [],
-                  tutorDe: data.tutorDe || [],
-                  nombreDocumento: data.nombreDocumento || "",
-                  createdAt: data.createdAt || new Date().toISOString(),
-                });
-              } else {
-                setAuthError(
-                  "No existe el perfil. Contacta al administrador; no se recreará durante esta sesión."
-                );
-                configurarAccesoEstudiantes();
-                configurarAccesoPanel();
-                configurarAccesoCalificaciones();
-                configurarAccesoReporteNotas();
-                setUserData(null);
+            if (!snapshot.exists()) {
+              // La caché puede no tener aún el perfil: esperamos al servidor
+              // antes de decidir que no existe.
+              if (snapshot.metadata.fromCache) return;
+              if (!perfilVisto) {
+                // Usuario nuevo: se crea el perfil (estado "pending").
+                void crearPerfilSiNoExiste();
+                return;
               }
-              setLoading(false);
-            },
-            (error) => {
-              if (!isCurrentSession()) return;
+              // Existía y fue eliminado durante la sesión: no se recrea.
               clearTimeout(profileTimer);
               setAuthError(
-                "No se pudo consultar tu perfil. Reintenta o contacta al administrador."
+                "No existe el perfil. Contacta al administrador; no se recreará durante esta sesión."
               );
-              console.error("Error al escuchar el perfil:", {
-                code: error.code,
-                message: error.message,
-                path: userRef.path,
-                projectId: db.app.options.projectId,
-              });
-              configurarAccesoEstudiantes();
-              configurarAccesoPanel();
-              configurarAccesoCalificaciones();
-              configurarAccesoReporteNotas();
+              limpiarAccesos();
               setUserData(null);
               setLoading(false);
+              return;
             }
-          );
-        } catch (error: unknown) {
-          if (!isCurrentSession()) return;
-          clearTimeout(profileTimer);
-          setAuthError(
-            "No se pudo verificar tu perfil en el servidor. Comprueba tu conexión y los permisos."
-          );
-          console.error(`Error al ${operation}:`, {
-            error,
-            path: userRef.path,
-            projectId: db.app.options.projectId,
-          });
-          configurarAccesoEstudiantes();
-          configurarAccesoPanel();
-          configurarAccesoCalificaciones();
-          configurarAccesoReporteNotas();
-          setUserData(null);
-          setLoading(false);
-        }
+
+            perfilVisto = true;
+            clearTimeout(profileTimer);
+            setAuthError(null);
+
+            const data = snapshot.data();
+            if (
+              ![
+                "pending",
+                "active",
+                "rejected",
+                "blocked",
+                "deleted",
+              ].includes(data.status) ||
+              !["docente", "super_admin"].includes(data.role)
+            ) {
+              limpiarAccesos();
+              setUserData(null);
+              setAuthError(
+                "El perfil tiene un rol o estado no válido. Contacta al administrador."
+              );
+              setLoading(false);
+              return;
+            }
+
+            configurarAccesoEstudiantes(firebaseUser.uid, data);
+            configurarAccesoPanel(firebaseUser.uid, data);
+            configurarAccesoCalificaciones(firebaseUser.uid, data);
+            configurarAccesoReporteNotas(firebaseUser.uid, data);
+
+            setUserData({
+              uid: firebaseUser.uid,
+              email: firebaseUser.email ?? "",
+              displayName:
+                data.displayName || firebaseUser.displayName || "Usuario",
+              photoURL: firebaseUser.photoURL ?? null,
+              role: data.role || "docente",
+              status: data.status || "pending",
+              gradosAsignados: data.gradosAsignados || [],
+              tutorDe: data.tutorDe || [],
+              nombreDocumento: data.nombreDocumento || "",
+              createdAt: data.createdAt || new Date().toISOString(),
+            });
+            setLoading(false);
+          },
+          (error) => {
+            if (!isCurrentSession()) return;
+            clearTimeout(profileTimer);
+            setAuthError(
+              "No se pudo consultar tu perfil. Reintenta o contacta al administrador."
+            );
+            console.error("Error al escuchar el perfil:", {
+              code: error.code,
+              message: error.message,
+              path: userRef.path,
+              projectId: db.app.options.projectId,
+            });
+            limpiarAccesos();
+            setUserData(null);
+            setLoading(false);
+          }
+        );
       };
 
-      void loadProfile();
+      loadProfile();
     });
 
     return () => {
@@ -234,18 +243,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
     };
   }, [retryVersion]);
 
+  // Los errores se re-lanzan para que Login muestre un mensaje claro.
+  // Solo se ignora el clic repetido mientras la ventana ya está abierta.
   const loginWithGoogle = async () => {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error: unknown) {
-      if (error instanceof Error && "code" in error) {
-        const firebaseError = error as { code: string };
-        if (firebaseError.code === "auth/popup-closed-by-user") return;
-        if (firebaseError.code === "auth/popup-blocked") {
-          console.warn("Popup bloqueado por el navegador");
-          return;
-        }
-      }
+      const code = (error as { code?: string })?.code;
+      if (code === "auth/cancelled-popup-request") return;
       throw error;
     }
   };
