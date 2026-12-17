@@ -12,6 +12,10 @@ import {
   doc,
   serverTimestamp,
   writeBatch,
+  getDocs,
+  query,
+  where,
+  arrayUnion,
 } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { useAuth } from "../context/AuthContext";
@@ -51,6 +55,7 @@ import {
   FaPhone,
   FaIdCard,
   FaWhatsapp,
+  FaExchangeAlt,
 } from "react-icons/fa";
 import * as XLSX from "xlsx";
 
@@ -158,6 +163,7 @@ export default function Estudiantes() {
     celularRepresentante: "", // ✅ NUEVO
     tipoSangre: "",
     celular: "",
+    gradoId: "", // paralelo del estudiante (solo el administrador lo cambia)
   });
   // true cuando el tipo de sangre se escribe a mano ("Otro")
   const [tipoSangreOtro, setTipoSangreOtro] = useState(false);
@@ -170,8 +176,8 @@ export default function Estudiantes() {
     isOpen: false,
     title: "",
     message: "",
-    onConfirm: () => {},
-    onCancel: () => {},
+    onConfirm: () => { },
+    onCancel: () => { },
   });
 
   const modalRef = useRef<HTMLDivElement>(null);
@@ -285,6 +291,7 @@ export default function Estudiantes() {
       celularRepresentante: "",
       tipoSangre: "",
       celular: "",
+      gradoId: "",
     });
     setTipoSangreOtro(false);
     setEditingId(null);
@@ -320,10 +327,10 @@ export default function Estudiantes() {
   const claveCache =
     ready && !docenteSinGrados
       ? claveConsultaEstudiantes(
-          accesoCache,
-          anioActivo?.id || "",
-          gradoEfectivoId,
-        )
+        accesoCache,
+        anioActivo?.id || "",
+        gradoEfectivoId,
+      )
       : "";
   const leerCache = () => leerEstudiantesCache(claveCache);
   const nomina = useSyncExternalStore(
@@ -681,10 +688,72 @@ export default function Estudiantes() {
       setValidationErrors(errors);
       return;
     }
+
+    // ✅ CAMBIO DE PARALELO (solo administrador)
+    const gradoDestinoId = formData.gradoId;
+    const cambiaGrado =
+      esAdmin && !!gradoDestinoId && gradoDestinoId !== actual.gradoId;
+    const gradoOrigen = grados.find((g) => g.id === actual.gradoId);
+    const gradoDestino = grados.find((g) => g.id === gradoDestinoId);
+    const nombreGrado = (g?: { nombre: string; paralelo: string }) =>
+      g ? `${g.nombre} "${g.paralelo}"` : "otro grado";
+
+    if (cambiaGrado) {
+      const confirmado = await confirmar(
+        "Cambiar de paralelo",
+        `¿Mover a ${formData.apellidos} ${formData.nombres} de ${nombreGrado(gradoOrigen)} a ${nombreGrado(gradoDestino)}?\n\n` +
+        `• Desde ahora aparecerá en la nómina, asistencia y calificaciones de ${nombreGrado(gradoDestino)}.\n` +
+        `• Sus notas y asistencias ya registradas se quedan en ${nombreGrado(gradoOrigen)} (no se borran). En el nuevo paralelo empieza sin notas de sus actividades.\n` +
+        `• Si las necesitas en el nuevo paralelo, los docentes deberán registrarlas allí.`,
+        {
+          confirmText: "Sí, cambiar de paralelo",
+          confirmColor: "bg-[#244563] hover:bg-[#1B354D]",
+          icon: FaExchangeAlt,
+        },
+      );
+      if (!confirmado) return;
+
+      // No permitir dos estudiantes con la misma cédula en el paralelo destino.
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, "estudiantes"),
+            where("gradoId", "==", gradoDestinoId),
+            where("cedula", "==", formData.cedula.trim()),
+          ),
+        );
+        if (snap.docs.some((d) => d.id !== editingId)) {
+          setValidationErrors([
+            `Ya existe un estudiante con la cédula/código "${formData.cedula.trim()}" en ${nombreGrado(gradoDestino)}. Revisa ese paralelo antes de mover.`,
+          ]);
+          return;
+        }
+      } catch (error) {
+        console.error("Error verificando el paralelo destino:", error);
+        mostrarToast(
+          "error",
+          "No se pudo verificar",
+          "No se pudo revisar el paralelo destino. Comprueba tu conexión e intenta de nuevo.",
+        );
+        return;
+      }
+    }
+
     try {
       if (editingId) {
         await medirEscritura("Actualizar estudiante", () =>
           updateDoc(doc(db, "estudiantes", editingId), {
+            ...(cambiaGrado
+              ? {
+                gradoId: gradoDestinoId,
+                // Queda registro de los paralelos anteriores.
+                historialGrados: arrayUnion({
+                  gradoId: actual.gradoId,
+                  hasta: new Date().toISOString(),
+                  movidoPor: user?.uid || "",
+                }),
+              }
+              : {}),
             apellidos: formData.apellidos.trim(),
             nombres: formData.nombres.trim(),
             cedula: formData.cedula.trim(),
@@ -701,8 +770,11 @@ export default function Estudiantes() {
         );
         mostrarToast(
           "success",
-          "Estudiante actualizado",
-          `"${formData.apellidos} ${formData.nombres}" se actualizó correctamente.`,
+          cambiaGrado ? "Paralelo cambiado" : "Estudiante actualizado",
+          cambiaGrado
+            ? `"${formData.apellidos} ${formData.nombres}" ahora está en ${nombreGrado(gradoDestino)}.`
+            : `"${formData.apellidos} ${formData.nombres}" se actualizó correctamente.`,
+          cambiaGrado ? 6000 : 4000,
         );
       }
       resetForm();
@@ -742,6 +814,7 @@ export default function Estudiantes() {
       celularRepresentante: estudiante.celularRepresentante || "",
       tipoSangre: estudiante.tipoSangre || "",
       celular: estudiante.celular || "",
+      gradoId: estudiante.gradoId || "",
     });
     // Si el valor guardado no es uno de la lista, se muestra como "Otro".
     setTipoSangreOtro(
@@ -972,11 +1045,10 @@ export default function Estudiantes() {
                 <button
                   key={grado.id}
                   onClick={() => setSelectedGradoId(grado.id)}
-                  className={`min-h-8 px-4 rounded-md text-[11px] font-medium transition-colors border flex items-center gap-2 ${
-                    gradoEfectivoId === grado.id
+                  className={`min-h-8 px-4 rounded-md text-[11px] font-medium transition-colors border flex items-center gap-2 ${gradoEfectivoId === grado.id
                       ? "bg-[#244563] text-white border-[#244563]"
                       : "bg-[#FFFFFF] text-[#4B5563] border-[#D8DEE6] hover:border-[#C96522]"
-                  } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
+                    } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#244563]/40`}
                 >
                   <span>
                     {grado.nombre} - {grado.paralelo}
@@ -1068,6 +1140,51 @@ export default function Estudiantes() {
                         </ul>
                       </div>
                     </div>
+                  </div>
+                )}
+                {esAdmin && (
+                  <div className="mb-4 rounded-lg border border-[#C8D6E5] bg-[#EAF0F6]/60 p-3">
+                    <label className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#244563]">
+                      <FaExchangeAlt className="text-[10px]" /> Grado / Paralelo
+                    </label>
+                    <select
+                      value={formData.gradoId}
+                      onChange={(e) =>
+                        setFormData({ ...formData, gradoId: e.target.value })
+                      }
+                      className="h-8 w-full rounded-md border border-[#BFC9D4] bg-[#FFFFFF] px-3 text-[11px] text-[#374151] transition-colors focus:border-[#244563] focus:outline-none focus:ring-2 focus:ring-[#244563]/20 md:w-80"
+                    >
+                      {(() => {
+                        const actualId = estudiantes.find(
+                          (e) => e.id === editingId,
+                        )?.gradoId;
+                        const actualNombre = grados.find(
+                          (g) => g.id === actualId,
+                        )?.nombre;
+                        // Primero los paralelos del mismo nivel, luego el resto.
+                        const ordenados = [...grados].sort(
+                          (a, b) =>
+                            Number(b.nombre === actualNombre) -
+                            Number(a.nombre === actualNombre) ||
+                            a.nombre.localeCompare(b.nombre) ||
+                            a.paralelo.localeCompare(b.paralelo),
+                        );
+                        return ordenados.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.nombre} - {g.paralelo}
+                            {g.id === actualId ? " (actual)" : ""}
+                          </option>
+                        ));
+                      })()}
+                    </select>
+                    {formData.gradoId !==
+                      estudiantes.find((e) => e.id === editingId)?.gradoId && (
+                        <p className="mt-1.5 text-[10px] leading-relaxed text-[#9A4518]">
+                          Al guardar, el estudiante pasará a este paralelo. Sus
+                          notas y asistencias anteriores se quedan en el paralelo
+                          actual.
+                        </p>
+                      )}
                   </div>
                 )}
                 <h4 className="text-[10px] font-semibold text-[#64748B] flex items-center gap-1.5 border-b border-[#ECEFF3] pb-2 mb-3">
@@ -1618,17 +1735,17 @@ export default function Estudiantes() {
                                       (est as EstudianteConRepresentante)
                                         .celular,
                                     ) && (
-                                      <span className="inline-flex items-center gap-0.5 text-[10px] text-[#64748B]">
-                                        <BotonWhatsApp
-                                          celular={
-                                            (est as EstudianteConRepresentante)
-                                              .celular
-                                          }
-                                          quien="estudiante"
-                                        />
-                                        Est.
-                                      </span>
-                                    )}
+                                        <span className="inline-flex items-center gap-0.5 text-[10px] text-[#64748B]">
+                                          <BotonWhatsApp
+                                            celular={
+                                              (est as EstudianteConRepresentante)
+                                                .celular
+                                            }
+                                            quien="estudiante"
+                                          />
+                                          Est.
+                                        </span>
+                                      )}
                                     {enlaceWhatsApp(est.celularRepresentante) && (
                                       <span className="inline-flex items-center gap-0.5 text-[10px] text-[#64748B]">
                                         <BotonWhatsApp
